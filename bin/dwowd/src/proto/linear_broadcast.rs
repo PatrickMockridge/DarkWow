@@ -445,9 +445,11 @@ async fn handle_receive_block(
         // happens before the RandomX VM is built. **A node-local policy, never a consensus rule** —
         // a predicate reading the local clock is not a function of block data (`type-system.md` §9),
         // which is why the check lives here rather than in `check_block_header`, and why the boundary
-        // in `check_future_timestamp` takes the clock as a parameter: this is the only place that
-        // reads it. What it prevents is measured in the row: one block dated far ahead makes every
-        // retarget window containing it abort, freezing difficulty adjustment for up to ten blocks.
+        // in `check_future_timestamp` takes the clock as a parameter. This is an early pre-filter:
+        // the authoritative admission checks are `accept_block_with_mempool` and
+        // `activate_best_chain` in `block_acceptor.rs`. What it prevents is measured in the row: one
+        // block dated far ahead makes every retarget window containing it abort, freezing difficulty
+        // adjustment for up to ten blocks.
         // Bitcoin Core's `MAX_FUTURE`, because a network that admits arbitrary skew has no bound at all.
         let local_now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

@@ -43,6 +43,40 @@ use dwow_sdk::blockchain::{BlockHeight, BlockTarget, SupplyAmount};
 use dwow_chain::execution::execute_block;
 use dwow_chain::proof_of_token_balance;
 
+/// Local wall-clock seconds for the node-local future-timestamp policy.
+///
+/// This reads the clock, so it is used only by admission policy — never by
+/// consensus validation (`validation::check_future_timestamp` takes the clock as a
+/// parameter for the same reason). See [`check_block_future_timestamp`].
+fn local_now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+/// Refuse a block whose timestamp is more than `MAX_FUTURE_SECS` ahead of the local
+/// clock.
+///
+/// Node-local policy, not a consensus rule: it is enforced at the two boundaries
+/// that admit a new block — [`accept_block_with_mempool`] for normal relay, sync and
+/// RPC entry, and [`activate_best_chain`] for every competing fork block before any
+/// disconnect. The relay and pull-sync call sites also run the check earlier as a
+/// cheap pre-VM filter.
+fn check_block_future_timestamp(block: &Block) -> Result<()> {
+    dwow_chain::validation::check_future_timestamp(
+        block.header.timestamp,
+        local_now_secs(),
+        dwow_chain::validation::MAX_FUTURE_SECS,
+    )
+    .map_err(|e| {
+        dwow_core::Error::Custom(format!(
+            "Block {} rejected by future-timestamp policy: {e}",
+            block.header.height
+        ))
+    })
+}
+
 /// Accept a fully-validated block into the chain.
 ///
 /// This is the **single** block acceptance path. All five entry points
@@ -122,6 +156,12 @@ pub fn accept_block_with_mempool(
     fee_estimator: Option<&std::sync::Arc<dwow_chain::fee_estimator::FeeEstimator>>,
     mempool: Option<&dwow_mempool::MempoolPtr>,
 ) -> Result<BlockConnectOutcome> {
+    // Node-local future-timestamp policy at the admission boundary for a new
+    // block. Relay, pull sync, RPC and genesis all arrive here; the relay and
+    // pull-sync callers also run it earlier as a cheap pre-VM filter. Reorg
+    // competing blocks do not pass through this function and are covered by
+    // `activate_best_chain` below.
+    check_block_future_timestamp(block)?;
     // The whole apply — WASM execution, commit, and any reorg it triggers — is
     // serialized by the apply lock, so an execution cannot read a cumulative
     // singleton while a reorg rewrites it (OBL-C269).
@@ -928,6 +968,17 @@ pub fn activate_best_chain(
             fork_point.succ(),
             chain_state.get_height(),
         )));
+    }
+
+    // 0.1. Future-timestamp policy over the entire competing fork before any
+    //      state is touched. The sync-path reorg (`reorg_to_heavier_chain`)
+    //      fetches these blocks directly from a peer, bypassing the relay and
+    //      pull-sync pre-filters; without this a future-dated ancestor enters the
+    //      consensus timestamp and median windows. Refusing before
+    //      `rollback_cumulative_commit` also avoids a disconnect-then-restore
+    //      cycle for a peer-supplied bad fork.
+    for competing in competing_blocks {
+        check_block_future_timestamp(competing)?;
     }
 
     // 1. Restore the cumulative-commit singletons to S_{fork_point} (the shared prefix).

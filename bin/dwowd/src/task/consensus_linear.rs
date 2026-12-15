@@ -486,10 +486,14 @@ pub async fn consensus_linear_init_task(
                     // The relay path refuses to *forward* a block dated beyond the bound; this is the
                     // other way a block enters a node, and the same node-local policy applies. It sits
                     // beside the PoTB pre-filter above for the same reason it sits before the VM in the
-                    // relay path: it is cheap and needs no VM. What it prevents is in the row — one
-                    // block dated far ahead aborts every retarget window containing it, freezing
-                    // difficulty adjustment for up to ten blocks. A peer that serves one is the peer's
-                    // problem rather than a local one, so it is scored like the PoTB failure above.
+                    // relay path: it is cheap and needs no VM. This is an early pre-filter; the
+                    // authoritative admission checks are `accept_block_with_mempool` and
+                    // `activate_best_chain` in `block_acceptor.rs`, the latter covering the competing
+                    // fork blocks `reorg_to_heavier_chain` fetches outside this loop. What it prevents
+                    // is in the row — one block dated far ahead aborts every retarget window containing
+                    // it, freezing difficulty adjustment for up to ten blocks. A peer that serves one is
+                    // the peer's problem rather than a local one, so it is scored like the PoTB failure
+                    // above.
                     let local_now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .unwrap_or_default()

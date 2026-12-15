@@ -243,19 +243,20 @@ pub fn check_block_header(
 /// This function is **pure** — deterministic function of block data only.
 /// Per type-system.md §9, consensus validation SHALL NOT depend on wall-clock time.
 ///
-/// The future-timestamp check (Bitcoin Core's MAX_FUTURE) is a network policy, not a
-/// consensus rule — a predicate reading the local clock is not a function of block
+/// The future-timestamp check (Bitcoin Core's MAX_FUTURE) is a node-local policy, not
+/// a consensus rule — a predicate reading the local clock is not a function of block
 /// data (`type-system.md` §9), which is why it is not in this function. It lives in
 /// `check_future_timestamp` below, which takes the clock as a parameter precisely so
-/// that this one stays pure, and it is applied at **both** ways a block can enter a
-/// node: the relay path refuses to forward one (`bin/dwowd/src/proto/linear_broadcast.rs`)
-/// and the sync loop refuses to accept one (`bin/dwowd/src/task/consensus_linear.rs`).
-/// The median rule below is still only a *lower* bound. This paragraph read "It is
-/// enforced at the P2P layer before relaying a block", which was false — `OBL-C120` —
-/// and then "No such policy is implemented in this tree", which was true only until the
-/// relay half landed. What an absent bound costs is in the row: one block dated far
-/// ahead makes every retarget window containing it abort, which freezes difficulty
-/// adjustment for up to ten blocks.
+/// that this one stays pure. It is enforced at the admission boundaries in
+/// `bin/dwowd/src/block_acceptor.rs` — `accept_block_with_mempool` for normal relay,
+/// sync, RPC and genesis entry, and `activate_best_chain` for every competing fork
+/// block before any disconnect (covering the sync-path reorg ancestors fetched by
+/// `reorg_to_heavier_chain`) — and is also pre-checked earlier at the relay
+/// (`bin/dwowd/src/proto/linear_broadcast.rs`) and pull-sync
+/// (`bin/dwowd/src/task/consensus_linear.rs`) call sites as a cheap pre-VM filter.
+/// The median rule below is still only a *lower* bound. What an absent bound costs is
+/// in `OBL-C120`: one block dated far ahead makes every retarget window containing it
+/// abort, which freezes difficulty adjustment for up to ten blocks.
 ///
 /// Median time warp protection (Bitcoin Core CheckBlockTimestamp pattern):
 /// timestamp MUST be strictly greater than the median of the last
@@ -269,7 +270,7 @@ pub fn check_block_timestamp(
 
     // Median of last N blocks (time warp protection).
     // This is the deterministic portion of Bitcoin Core's CheckBlockTimestamp.
-    // The non-deterministic future-timestamp check is a P2P policy, not a consensus rule.
+    // The non-deterministic future-timestamp check is a node-local admission policy, not a consensus rule.
     // Apply median protection when at least one prior timestamp is available.
     // For blocks 2-11 this uses whatever timestamps exist (fewer than MEDIAN_BLOCK_COUNT),
     // preventing difficulty/time manipulation during bootstrap.
@@ -288,16 +289,17 @@ pub fn check_block_timestamp(
     Ok(())
 }
 
-/// Bitcoin Core's `MAX_FUTURE`, as the **node-local relay policy** it is — not a consensus rule, and
-/// the header of this file's timestamp section says why: a predicate reading the local clock is not a
-/// function of block data, which is what `type-system.md` §9 requires of consensus validation.
+/// Bitcoin Core's `MAX_FUTURE`, as the **node-local admission policy** it is — not a consensus rule,
+/// and the header of this file's timestamp section says why: a predicate reading the local clock is
+/// not a function of block data, which is what `type-system.md` §9 requires of consensus validation.
 ///
 /// **So it is not in `check_block_header`, and the shape of the function is the argument.** `local_now`
 /// is a parameter rather than a call to `SystemTime::now()`, which keeps the predicate pure — the same
 /// discipline the rest of this module holds itself to — and makes it testable at the boundary, where
-/// the interesting cases are. The *caller* supplies the clock, and the only caller is the relay path
-/// (`bin/dwowd/src/proto/linear_broadcast.rs`, `handle_receive_block`), which is free to decline to
-/// relay what it does not like.
+/// the interesting cases are. The *callers* supply the clock: the admission boundaries in
+/// `bin/dwowd/src/block_acceptor.rs` (`accept_block_with_mempool`, `activate_best_chain`) and the
+/// early pre-filters in `bin/dwowd/src/proto/linear_broadcast.rs` and
+/// `bin/dwowd/src/task/consensus_linear.rs`.
 ///
 /// **What the bound prevents, measured rather than asserted** (`OBL-C120`): `compute_adjustment`
 /// abandons the retarget outright when any interval in its ten-block window is negative, so one block
@@ -319,7 +321,7 @@ pub fn check_future_timestamp(
             timestamp: timestamp.get(),
             reason: format!(
                 "more than {max_future_secs}s ahead of the local clock ({local_now}); \
-                 this is a node-local relay policy, not a consensus rule"
+                 this is a node-local admission policy, not a consensus rule"
             ),
         });
     }
