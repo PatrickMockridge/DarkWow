@@ -429,8 +429,12 @@ async fn build_mined_coinbase(
     block
 }
 
-/// Accept a pre-built (already mined) block through the full production path.
-fn accept_mined_block(chain_state: &Arc<dwow_chain::CChainState>, block: &dwow_chain::Block) {
+/// Accept a pre-built (already mined) block through the full production path,
+/// returning the acceptance result instead of panicking on refusal.
+fn try_accept_mined_block(
+    chain_state: &Arc<dwow_chain::CChainState>,
+    block: &dwow_chain::Block,
+) -> dwow_core::Result<dwow_chain::BlockConnectOutcome> {
     let rx_flags = randomx::RandomXFlags::get_recommended_flags() & !randomx::RandomXFlags::JIT;
     let rx_cache = randomx::RandomXCache::new(rx_flags, &block.header.randomx_key).expect("RandomXCache");
     let vm = Arc::new(std::sync::Mutex::new(
@@ -439,7 +443,12 @@ fn accept_mined_block(chain_state: &Arc<dwow_chain::CChainState>, block: &dwow_c
     crate::block_acceptor::accept_block(
         chain_state, block, &[], &vm,
         block.header.target, None,
-    ).expect("accept_block");
+    )
+}
+
+/// Accept a pre-built (already mined) block through the full production path.
+fn accept_mined_block(chain_state: &Arc<dwow_chain::CChainState>, block: &dwow_chain::Block) {
+    try_accept_mined_block(chain_state, block).expect("accept_block");
 }
 
 /// A miner broadcasts a freshly-mined block; a synced peer receives it via the
@@ -1185,6 +1194,147 @@ fn test_sync_path_reorg_to_heavier_chain() {
             chain_a.hash_block_with_cached_vm(&block_3b).unwrap(),
             "tip must be the competing block 3b after sync-path reorg",
         );
+
+        let _ = std::fs::remove_file(&keys_path);
+    });
+}
+
+/// The sync-loop reorg driver fetches competing ancestor blocks from a peer
+/// outside the relay/pull-sync future-timestamp pre-filters. A future-dated
+/// ancestor must be refused before any disconnect; otherwise it enters the
+/// consensus timestamp and median windows.
+#[test]
+fn test_sync_path_reorg_refuses_future_dated_competing_ancestor() {
+    dwow_native_token_contract::enable_deterministic_zk();
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_target(true)
+        .try_init();
+
+    smol::block_on(async {
+        let chain_magic = crate::tests::modules::chain_setup::DRKW_MAGIC;
+
+        // Canonical chain A = [1, 2, 3a].
+        let (chain_a, keys_path) = build_authority_chain().await;
+        let block_1 = chain_a.get_block(BlockHeight::new(1)).expect("block 1");
+        let block_2 = chain_a.get_block(BlockHeight::new(2)).expect("block 2");
+
+        // Build competing [3b, 4b] normally so 4b carries the cumulative-supply
+        // coinbase for height 4, then rebuild 3b with an out-of-bound timestamp.
+        let mut block_3b = build_mined_coinbase(&chain_a, &keys_path, BlockHeight::new(3), 300, "node1", None).await;
+        accept_mined_block(&chain_a, &block_3b); // tip 3b
+        let block_4b = build_mined_coinbase(&chain_a, &keys_path, BlockHeight::new(4), 400, "node1", None).await;
+        chain_a.disconnect_block(BlockHeight::new(3)).expect("disconnect 3b");
+
+        // Canonical 3a.
+        let block_3a = build_mined_coinbase(&chain_a, &keys_path, BlockHeight::new(3), 500, "node0", None).await;
+        accept_mined_block(&chain_a, &block_3a); // chain A = [1, 2, 3a]
+        let (nf_a, c_a) = coinbase_nullifier_and_commitment(&block_3a);
+        let tip_before = chain_a.hash_block_with_cached_vm(&block_3a).expect("hash 3a");
+
+        // The timestamp is part of the PoW header, so re-mine 3b after moving it
+        // out of bounds (the target still matches the canonical prefix 1..2).
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        block_3b.header.timestamp = dwow_sdk::blockchain::BlockTimestamp::new(
+            now + dwow_chain::validation::MAX_FUTURE_SECS + 60,
+        );
+        mine_block_in_place(&mut block_3b);
+
+        // Serve [1, 2, 3b, 4b] from a scratch chain state (no genesis bootstrap).
+        let scratch = GenesisHarness::new_without_contracts().expect("scratch harness").chain_state;
+        scratch.store.insert_block(BlockHeight::new(1), &block_1).expect("insert 1");
+        scratch.store.insert_block(BlockHeight::new(2), &block_2).expect("insert 2");
+        scratch.store.insert_block(BlockHeight::new(3), &block_3b).expect("insert 3b");
+        scratch.store.insert_block(BlockHeight::new(4), &block_4b).expect("insert 4b");
+
+        let port = get_free_port();
+        let url = Url::parse(&format!("tcp+tls://127.0.0.1:{port}")).unwrap();
+        let server = dwow_chain::sync_connection::SyncServer::listen(
+            url.clone(), chain_magic, scratch.clone(), None,
+        ).await.expect("SyncServer::listen");
+        std::thread::spawn(move || {
+            let _ = smol::block_on(async move { server.run().await });
+        });
+
+        let mut peer = dwow_chain::sync_connection::SyncPeer::dial(
+            url, chain_magic, None, Duration::from_secs(5),
+        ).await.expect("SyncPeer::dial");
+
+        // Drive the sync-path reorg directly with the extension block 4b.
+        let outcome = crate::task::consensus_linear::reorg_to_heavier_chain(
+            &chain_a, &block_4b, &mut peer, None,
+        ).await;
+
+        assert!(
+            matches!(outcome, crate::task::consensus_linear::ReorgOutcome::Failed),
+            "a future-dated competing ancestor must be refused",
+        );
+        assert_eq!(chain_a.get_height(), BlockHeight::new(3), "no disconnect may occur");
+        assert_eq!(
+            chain_a.nullifier_height(&nf_a),
+            Some(BlockHeight::new(3)),
+            "3a coinbase nullifier must remain canonical",
+        );
+        assert!(chain_a.has_commitment(&c_a), "3a coinbase commitment must remain canonical");
+        let tip = chain_a.get_latest_block().expect("tip");
+        assert_eq!(
+            chain_a.hash_block_with_cached_vm(&tip).unwrap(),
+            tip_before,
+            "canonical tip must stay 3a",
+        );
+
+        let _ = std::fs::remove_file(&keys_path);
+    });
+}
+
+/// The admission boundary applies the future-timestamp policy to every block
+/// that enters through `accept_block` / `accept_block_with_mempool`.
+#[test]
+fn test_admission_boundary_enforces_future_timestamp_bound() {
+    dwow_native_token_contract::enable_deterministic_zk();
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::INFO)
+        .with_target(true)
+        .try_init();
+
+    smol::block_on(async {
+        let (chain, keys_path) = build_authority_chain().await;
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs();
+        let max_future = dwow_chain::validation::MAX_FUTURE_SECS;
+
+        // Far beyond the bound is refused before any state change. The margin
+        // absorbs the wall-clock advance between reading `now` and acceptance
+        // (the bound moves outward as the clock moves); the exact `>` boundary is
+        // pinned by validation.rs's predicate test.
+        let over = build_mined_coinbase(
+            &chain, &keys_path, BlockHeight::new(3), now + max_future + 3600, "node0", None,
+        ).await;
+        let err = try_accept_mined_block(&chain, &over)
+            .expect_err("timestamp far beyond the bound must be refused");
+        assert!(
+            format!("{err}").contains("future-timestamp policy"),
+            "refusal must name the future-timestamp policy: {err}",
+        );
+        assert_eq!(chain.get_height(), BlockHeight::new(2), "refused block must not enter the chain");
+
+        // A past timestamp is admitted (control).
+        let past = build_mined_coinbase(&chain, &keys_path, BlockHeight::new(3), 300, "node0", None).await;
+        try_accept_mined_block(&chain, &past).expect("past timestamp must be admitted");
+        assert_eq!(chain.get_height(), BlockHeight::new(3));
+
+        // A timestamp at the previously read bound is admitted (the clock only
+        // moves the bound outward; `>` is pinned by the predicate test).
+        let at_bound = build_mined_coinbase(
+            &chain, &keys_path, BlockHeight::new(4), now + max_future, "node0", None,
+        ).await;
+        try_accept_mined_block(&chain, &at_bound).expect("timestamp at the bound must be admitted");
+        assert_eq!(chain.get_height(), BlockHeight::new(4));
 
         let _ = std::fs::remove_file(&keys_path);
     });
