@@ -38,13 +38,27 @@ source "$SCRIPT_DIR/lib/heavy.sh"
 # The self-hosted runner's systemd service can start with the minimal system PATH
 # (its run.sh entrypoint does not load actions-runner/.path), so cargo/rustc and the
 # Python with the model dependencies are unreachable. Restore the runner's recorded
-# login PATH for CI jobs, and keep bindgen on the system libclang rather than conda's
-# mismatched libLLVM (the setting contrib/docker/darkwow-testnet/Dockerfile.base uses).
+# login PATH for CI jobs, keep bindgen on the system libclang, and drop conda's lib
+# directory from LD_LIBRARY_PATH: its libLLVM.so.21.1 lacks a symbol the system
+# libclang-21 needs (`LLVMInitializeM68kTargetInfo`), which fails the randomx build
+# script before compilation starts. (LIBCLANG_PATH is the Dockerfile.base setting.)
 if [ "${CI:-}" = "true" ]; then
     if [ -f "$HOME/actions-runner/.path" ]; then
         export PATH="$(cat "$HOME/actions-runner/.path")${PATH:+:$PATH}"
     fi
     export LIBCLANG_PATH="${LIBCLANG_PATH:-/usr/lib/x86_64-linux-gnu}"
+    if [ -n "${LD_LIBRARY_PATH:-}" ]; then
+        _ld_parts=()
+        IFS=':' read -r -a _ld_parts <<< "$LD_LIBRARY_PATH"
+        _ld_clean=""
+        for _part in "${_ld_parts[@]}"; do
+            case "$_part" in
+                ""|*/miniforge3/lib) continue ;;
+                *) _ld_clean="${_ld_clean:+$_ld_clean:}$_part" ;;
+            esac
+        done
+        export LD_LIBRARY_PATH="$_ld_clean"
+    fi
 fi
 
 export RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-10}"
