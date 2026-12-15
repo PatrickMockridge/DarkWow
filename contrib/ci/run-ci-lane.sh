@@ -35,6 +35,18 @@ source "$SCRIPT_DIR/lib/gate.sh"
 # shellcheck source=lib/heavy.sh
 source "$SCRIPT_DIR/lib/heavy.sh"
 
+# The self-hosted runner's systemd service can start with the minimal system PATH
+# (its run.sh entrypoint does not load actions-runner/.path), so cargo/rustc and the
+# Python with the model dependencies are unreachable. Restore the runner's recorded
+# login PATH for CI jobs, and keep bindgen on the system libclang rather than conda's
+# mismatched libLLVM (the setting contrib/docker/darkwow-testnet/Dockerfile.base uses).
+if [ "${CI:-}" = "true" ]; then
+    if [ -f "$HOME/actions-runner/.path" ]; then
+        export PATH="$(cat "$HOME/actions-runner/.path")${PATH:+:$PATH}"
+    fi
+    export LIBCLANG_PATH="${LIBCLANG_PATH:-/usr/lib/x86_64-linux-gnu}"
+fi
+
 export RAYON_NUM_THREADS="${RAYON_NUM_THREADS:-10}"
 export RUST_MIN_STACK="${RUST_MIN_STACK:-67108864}"
 
