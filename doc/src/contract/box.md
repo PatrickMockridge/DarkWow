@@ -38,9 +38,7 @@ Every operation follows the same architectural pattern:
    caller-provided witnesses. The circuit computes cryptographic values and
    constrains them equal to the witnesses via `constrain_equal_base`.
 
-2. **Params** (`PutParams` / `TakeParams`): Every `constrain_instance` position
-   maps to a field. The caller pre-computes all circuit-derived values
-   (nullifier, expected_root, tx_binding) with matching domain constants.
+2. **Params** (`PutParams` / `TakeParams`): Every `constrain_instance` position maps to a field except `tx_binding`, which the host's `get_metadata` derives from the host transaction commitment and `tx_nonce`; the caller supplies `nullifier`, `expected_root`, `new_leaf`, `tx_nonce` (and `box_tag` for `Take`).
    **What the circuit needs but a verifier does not is not a param.** `box_id` and
    `state_nonce` were, until 2026-09-26, and are now `note:` witness sources served from
    the wallet's own record — §2 promises an observer learns "not which resource was
@@ -50,8 +48,7 @@ Every operation follows the same architectural pattern:
    `new_state_nonce`, which the *prover* must supply because the circuit constrains it to
    `old + 1` and no `note:` field yields a successor.
 
-3. **Metadata** (`get_metadata`): Pure echo — reads `params.field` directly.
-   No domain constants, no poseidon_hash, no computation.
+3. **Metadata** (`get_metadata`): Echoes the params fields and derives `tx_binding = poseidon_hash(DRK_POSEIDON_DOMAIN_TX_BINDING, host tx_commitment, params.tx_nonce)` in both `put_metadata` and `take_metadata`.
 
 4. **Exec** (`process_instruction`): Validates nullifier unspent via
    `db_contains_key`. **Apply** (`process_update`): Appends leaf to Merkle
@@ -76,8 +73,8 @@ params are the public inputs and nothing else, and this table is the contract of
 
 | Call | Carries | Does **not** carry | Header |
 |---|---|---|---|
-| `Put` | `nullifier`, `expected_root`, `new_leaf`, the four commitment coordinates, `tx_binding`, `tx_nonce`, `leaf_pos`, `merkle_path`, `proof` | `box_id`, `old_state_nonce`, `new_state_nonce`, `old_contents_commit`, **`new_contents_commit`** | 100 bytes |
-| `Take` | **`box_tag`**, `nullifier`, `expected_root`, `tx_binding`, `tx_nonce`, `leaf_pos`, `merkle_path`, `proof` | `box_id`, `state_nonce`, `contents_commit` | 100 bytes |
+| `Put` | `nullifier`, `expected_root`, `new_leaf`, `tx_nonce`, `leaf_pos`, `merkle_path`, `proof` | `box_id`, `old_state_nonce`, `new_state_nonce`, `old_contents_commit`, **`new_contents_commit`**, `tx_binding` (derived) | 100 bytes |
+| `Take` | **`box_tag`**, `nullifier`, `expected_root`, `tx_nonce`, `leaf_pos`, `merkle_path`, `proof` | `box_id`, `state_nonce`, `contents_commit`, `tx_binding` (derived) | 100 bytes |
 
 **`Take`'s `box_tag` is the one parent-facing term, and it is a one-way function of the object.**
 `box_tag = poseidon(4, box_id, contents_commit)` (`model::derive_box_tag`), constrained in

@@ -4,8 +4,7 @@ External capital providers ("backers") deploy capital to relayers in exchange fo
 
 ## Composition
 
-**Not implemented as described.** The crate defines `RELAYER_ENDOWMENT_PURSE_CONTRACT_ID`
-and writes it to its info tree, but no entrypoint calls Purse. `DeployCapitalV1` and
+**Not implemented as described.** The crate defines `RELAYER_ENDOWMENT_PURSE_CONTRACT_ID` but never writes or reads it; its info tree stores only `promissory_note_cid`, and no entrypoint calls Purse. `DeployCapitalV1` and
 `WithdrawDeploymentV1` each require exactly **one** child,
 `promissory_note::transfer_v1 (0x04)` — deployed capital moves as a promissory-note
 transfer.

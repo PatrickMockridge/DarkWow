@@ -159,10 +159,10 @@ Rust. Python leads, Rust follows.
 | VM State Machine | `contrib/model/vm_state_model.py` | RandomX concurrency — per-VM Mutex eliminates FFI races. Gate: the pre-fix crash demos must reproduce and the mitigation assertions must hold (`--self-test` proves it can fail). |
 | Wallet (production) | `contrib/model/wallet_model.py` | Full wallet: keys, AEAD, scan, capabilities, DB. 1:1 Rust mapping. |
 | Dockernet | `contrib/model/dockernet_model.py` | Multi-node mining + wallet pipeline. Key management failure modes. |
-| Key Management | `contrib/model/key_management.py` | AccountManager spec: import/export, roundtrip, AEAD. 20 tests. |
+| Key Management | `contrib/model/key_management.py` | AccountManager spec: import/export, roundtrip, AEAD. 24 tests. |
 | Wallet Simulation | `contrib/model/wallet_simulation.py` | Chain→wallet bridge with mining + reorg scenarios. |
 | Token Balance | `contrib/model/proof_of_token_balance.py` | Per-block Pedersen mass balance verification. |
-| Merge Mining | `contrib/model/merge_mining_model.py` | Monero p2pool merge mining protocol. |
+| Merge Mining | `contrib/model/merge_mining_model.py` | Monero merge-mining verification primitives (7 unit checks; no p2pool/network flow). |
 
 Models enable:
 - **Pre-code reasoning**: Model the fix in Python, prove it works, then translate to Rust 1:1

@@ -62,7 +62,7 @@ module, and requires the five exports `memory`, `__initialize`, `__entrypoint`,
 and `apply` writes `lock[contract_id] = false` (deployed, mutable).
 
 Deployments are detected by `dwowd` during block application via the
-`apply_block_with_uncles()` post-processing hook, which scans for `DeployV1`
+`execute_block()` post-processing hook (`src/linear/src/execution.rs`), which scans for `DeployV1`
 calls and registers the WASM binary in the contract store. This is the same
 path used in production; Level 1 lightweight tests deploy contracts through
 Deployooor to validate the real deployment flow (WASM exports, lock status,

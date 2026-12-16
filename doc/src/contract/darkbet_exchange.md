@@ -6,10 +6,10 @@ A unified decentralized betting exchange supporting two modes:
 
 ## Overview
 
-DarkBet demonstrates composability by combining:
-- **DEX/BettingStake**: Order matching or liquidity provision
-- **Oracle**: Event resolution
-- **DAO-Escrow**: Commission treasury, governance
+DarkBet Exchange composes only with `promissory_note::TransferV1` (0x04) children. Order-book
+matching and AMM liquidity provision are implemented in the contract itself; market resolution
+checks `oracle_pub.x` against `market.oracle_id` and makes no Oracle, Attestation, BettingStake
+or DAO-Escrow child call.
 
 ## Architecture
 
@@ -46,7 +46,7 @@ DarkBet demonstrates composability by combining:
 │  ┌───────────────────────────────────────────────────────────────────────┐  │
 │  │                      COMMON OPERATIONS                                  │  │
 │  │                                                                        │  │
-│  │   ResolveMarketV1 (0x04) ──► Oracle attests outcome                   │  │
+│  │   ResolveMarketV1 (0x04) ──► Oracle outcome supplied (oracle_pub/id check) │  │
 │  │   SettleMarketV1 (0x05)  ──► Winners paid from pool                   │  │
 │  │                                                                        │  │
 │  └───────────────────────────────────────────────────────────────────────┘  │
@@ -98,14 +98,18 @@ Automated market making via constant-product formula:
 │                                                                          │
 │  2. LPs add liquidity:                                                  │
 │     → Receive LP shares representing pool ownership                     │
-│     → Earn protocol_fee + lp_fee on each trade                         │
+│     → No fee accrual is implemented: LpShare.earned_fees stays 0,      │
+│       RemoveLiquidityV1 withdraws 0 fees, and Market::calculate_payout  │
+│       is never called                                                   │
 │                                                                          │
-│  3. Alice buys 100 YES shares @ 2.5:                                   │
-│     Price = (other_pools × amount) / (pool_for_outcome + amount)       │
-│           = (1000 × 100) / (1000 + 100) = 90.9 tokens                  │
+│  3. Alice buys 100 YES shares:                                         │
+│     price = (other_pools × amount) / (pool_for_outcome + amount)       │
+│           = (1000 × 100) / (1000 + 100) = 90 tokens (integer division) │
+│     YES pool increases by params.amount: 1000 + 100 = 1100             │
 │                                                                          │
-│  4. Bob buys 100 NO shares @ 2.5:                                      │
-│     Price = (1100 × 100) / (1000 + 100) = 95.2 tokens                │
+│  4. Bob buys 100 NO shares:                                            │
+│     price = (1100 × 100) / (1000 + 100) = 100 tokens                  │
+│     NO pool increases by params.amount: 1000 + 100 = 1100              │
 │                                                                          │
 │  5. Oracle resolves: YES wins                                          │
 │                                                                          │
@@ -227,23 +231,25 @@ Initial State:
   - NO pool: 1000 tokens
   - Total pool: 2000 tokens
 
-Alice buys 100 YES shares:
-  price = (1000 × 100) / (1000 + 100) = 90.9 tokens
-  → Alice pays 90.9 tokens for 100 YES shares
+Alice buys 100 YES shares (params.amount = 100):
+  price = (1000 × 100) / (1000 + 100) = 90 tokens (integer division; 90.9 truncated)
+  → Position.potential_payout = 90; the child transfer is validated against
+    params.amount = 100
+  → YES pool increases by params.amount
 
 After Alice's purchase:
-  - YES pool: 1090.9 tokens
+  - YES pool: 1100 tokens
   - NO pool: 1000 tokens
-  - Total pool: 2090.9 tokens
+  - Total pool: 2100 tokens
 
-Bob buys 100 NO shares:
-  price = (1090.9 × 100) / (1000 + 100) = 99.17 tokens
-  → Bob pays 99.17 tokens for 100 NO shares
+Bob buys 100 NO shares (params.amount = 100):
+  price = (1100 × 100) / (1000 + 100) = 100 tokens
+  → NO pool increases by params.amount
 
 Final State:
-  - YES pool: 1090.9 tokens
-  - NO pool: 1099.17 tokens
-  - Total pool: 2190.07 tokens
+  - YES pool: 1100 tokens
+  - NO pool: 1100 tokens
+  - Total pool: 2200 tokens
 ```
 
 ## State Machines
@@ -285,12 +291,14 @@ Active ──[ClaimWinnings]──> Claimed
 
 ### BettingStake Integration
 
-BettingStake provides:
-- LP staking pool for settlement guarantee
-- Commission distribution
+**Not implemented as described.** DarkBet Exchange makes no BettingStake child call; the only
+child calls any entrypoint enforces are `promissory_note::TransferV1` (0x04). `SettleMarketV1`
+records `total_commission` in its update without transferring it to any treasury.
+
+The intended settlement flow was:
 
 ```
-DarkBet Settlement Flow:
+DarkBet Settlement Flow (design):
 1. Determine winner/loser
 2. Calculate payout
 3. Call BettingStake for settlement authorization
@@ -300,12 +308,16 @@ DarkBet Settlement Flow:
 
 ### Oracle Integration
 
-Oracle provides:
-- Event outcome determination
-- Attestation verification
+`ResolveMarketV1` takes `market_id`, `winning_outcome`, `oracle_pub`, `oracle_signature` and
+`nullifier`. It checks `oracle_pub.x == market.oracle_id` (and `resolve_market.zk` binds
+`oracle_pub_x/y` to `oracle_secret`), but it never reads or verifies `oracle_signature` and
+makes no Oracle or Attestation child call. `market.winning_outcome` is set to
+`Some(params.winning_outcome)`.
+
+The originally described flow was:
 
 ```
-Resolution Flow:
+Resolution Flow (design):
 1. Oracle pushes value: PushValue(event_result)
 2. Oracle creates attestation: AttestValue(predicate, threshold)
 3. DarkBet calls: ResolveMarketV1(oracle_attestation)
@@ -315,12 +327,14 @@ Resolution Flow:
 
 ### DAO-Escrow Integration
 
-DAO-Escrow provides:
-- Commission treasury
-- Market governance
+**Not implemented as described.** DarkBet makes no DAO-Escrow child call. No fee accrual is
+implemented: `LpShare.earned_fees` stays 0, `RemoveLiquidityV1` withdraws 0 fees, and
+`Market::calculate_payout` (the only function applying `protocol_fee`/`lp_fee`) is never
+called. `SettleMarketV1` records `total_commission` in its update without transferring it to
+any treasury. The 70/30 DAO distribution below is design only:
 
 ```
-Commission Flow:
+Commission Flow (design):
 Protocol Fee (e.g., 1%) ──▶ DAO Treasury
 LP Fee (e.g., 2%) ─────────▶ LP Providers
 
@@ -362,6 +376,8 @@ All DarkBet PN child calls use **TransferV1 (0x04)** exclusively:
 | CancelOrderV1 | TransferV1 | Refund unmatched order collateral |
 | SettleMarketV1 | TransferV1 | Transfer winnings to correct side |
 | BuyPositionV1 | TransferV1 | Transfer position purchase price to AMM pool |
+| AddLiquidityV1 | TransferV1 | Add LP liquidity; one 0x04 child validated for contract id and value_commit |
+| RemoveLiquidityV1 | TransferV1 | Return liquidity to provider; one 0x04 child validated for contract id and value_commit |
 | ClaimWinningsV1 | TransferV1 | Pay out winning position holder |
 
 This is architecturally correct: DarkBet is a matching and settlement engine — it moves

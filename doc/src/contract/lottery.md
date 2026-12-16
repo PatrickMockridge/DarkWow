@@ -1,6 +1,6 @@
 # Lottery Contract
 
-A provably fair, privacy-preserving lottery contract supporting standard lottery types (UK National Lottery, Powerball, EuroMillions, Superenalotto) and custom configurations.
+A provably fair, privacy-preserving lottery contract supporting custom configurations and presets for UK National Lottery (6/59), a simplified Powerball (5/69 single range), Superenalotto-style 6/90 (`simple_690_config`), and Neighborhood (3/10). No EuroMillions preset exists.
 
 ## Overview
 
@@ -26,12 +26,16 @@ Prize Pool = Gross Pool − House Share
 
 Each prize tier receives a percentage of the prize pool:
 
-| Tier | Matches | Pool % | Winner Share |
+| Tier | Matches | Pool % | Winner Share (intended) |
 |------|---------|--------|--------------|
 | Jackpot | All N | 50% | Prize Pool × 50% / num_winners |
 | 2nd | N−1 | 25% | Prize Pool × 25% / num_winners |
 | 3rd | N−2 | 10% | Prize Pool × 10% / num_winners |
 | 4th | N−3 | 2.5% | Prize Pool × 2.5% / num_winners |
+
+**Implementation status:** `calculate_prize` computes
+`(prize_pool × payout_percent / 10000) / max(ticket_count, 1)`: it divides each tier's share by
+the total number of tickets sold, not by the number of winners in that tier.
 
 ### Why Parimutuel?
 
@@ -103,10 +107,12 @@ struct PrizeTierConfig {
 | Name | Picks | Range | House Edge | Odds (1 in) |
 |------|-------|-------|------------|-------------|
 | UK National | 6 | 59 | 25% | 45,057,474 |
-| US Powerball | 5 | 69 | 30% | 292,201,338 |
-| EuroMillions | 5+2 | 50+12 | 30% | 139,838,160 |
+| US Powerball (simplified) | 5 | 69 | 30% | 11,238,513 |
 | Superenalotto | 6 | 90 | 20% | 622,614,630 |
 | Neighborhood | 3 | 10 | 10% | 1,000 |
+
+The Powerball preset is simplified to a single 5/69 range (no separate Powerball draw);
+`simple_690_config` is the Superenalotto-style 6/90 preset. No EuroMillions preset is shipped.
 
 ## Drawing Algorithm
 
@@ -147,6 +153,14 @@ This allows:
 2. **Draw Winners**: House draws numbers → stored on-chain
 3. **Reveal**: Player reveals numbers + nonce → match count verified
 4. **Claim**: Winner provides ZK proof of match → receives payout
+
+   **Implementation status:** A claim must verify match entitlement, but `ClaimPrizeV2` only
+   proves knowledge of the ticket secret/commitment: it computes
+   `poseidon_hash(4, ticket_id, ticket_secret)` without comparing it to the stored
+   `Ticket.commitment`. `claim_prize_v1` trusts caller-supplied `params.tier` and
+   `params.matches`; `winning_numbers` are fetched but ignored, no winning-number or
+   match-count validation is enforced, and `params.tier` is only bounds-checked as an index
+   into `prize_tiers`.
 
 ## The Lottery Problem Space
 
@@ -232,7 +246,7 @@ All Lottery PN child calls use **TransferV1 (0x04)** exclusively:
 |-----------|--------------|----------------------|
 | BuyTicketV1 | TransferV1 | Player transfers ticket price to prize pool |
 | ClaimPrizeV1 | TransferV1 | Contract pays winner's share from prize pool |
-| ExpireLotteryV1 | TransferV1 | House claims unclaimed prize pool remainder |
+| ExpireLotteryV1 | TransferV1 | House claims half the prize pool (placeholder; actual unclaimed remainder is not tracked) |
 
 This is architecturally correct: the Lottery contract manages a parimutuel pool of
 existing tokens. It does not mint or burn — tokens are promissory-note commitments moved by PN
@@ -243,7 +257,10 @@ transfers; the stablecoin's mint/redeem arms are currently refused
 
 The Lottery contract holds ticket payments in the prize pool until the draw. Payouts
 are bounded by actual ticket sales (parimutuel model), ensuring the contract can never
-owe more than it holds. Unclaimed prizes revert to the house on expiry.
+owe more than it holds. Unclaimed prizes are intended to revert to the house on expiry;
+currently `ExpireLotteryV1` does not track actual claims, `calculate_unclaimed` assumes 50%
+unclaimed and returns `prize_pool / 2`, and the house is transferred
+`prize_pool - unclaimed_rollover` (half the pool, not the actual unclaimed remainder).
 
 ### Cross-Contract Validation
 

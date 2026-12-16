@@ -4,10 +4,7 @@ Privacy-preserving member subscription service with block-based time locks, DAO 
 
 ## Token Movement
 
-Subscription uses [PromissoryNote](promissory_note.md) `TransferV1` (0x04) child calls
-for all token movement. The dao_control entrypoint uses `transfer_v1` for deposits,
-refunds, and fee collection. Subscription capabilities are tracked via direct DB state
-rather than Box primitives.
+Subscription uses [PromissoryNote](promissory_note.md) `TransferV1` (0x04) child calls for payments: `SubscribeV1` and `RenewV1` each require one `transfer_v1` child value-bound to `plan.price`; `CancelV1` takes no child and performs no refund. `DaoControlV1` requires a `transfer_v1` child only for `EndowmentWithdraw` (value-bound to `amount`); there are no deposit, refund or fee-collection actions. Subscription capabilities are tracked via direct DB state rather than Box primitives.
 
 ## Architecture
 
@@ -30,10 +27,10 @@ rather than Box primitives.
 │  └─────────────────────────────────────────────────────────────────┘ │
 │                                                                       │
 │  ┌─────────────────────────────────────────────────────────────────┐ │
-│  │  Subscription Plans (Merkle tree registry)                        │ │
+│  │  Subscription Plans (plain `plans` DB tree; no Merkle proof)      │ │
 │  │  - Monthly, yearly, premium tiers                                │ │
 │  │  - DAO can add/update/deactivate plans                          │ │
-│  │  - Merkle proof verifies plan validity                          │ │
+│  │  - Plans stored keyed by plan id; no Merkle proof checked         │ │
 │  └─────────────────────────────────────────────────────────────────┘ │
 └─────────────────────────────────────────────────────────────────────┘
 ```
@@ -53,7 +50,7 @@ rather than Box primitives.
                     │                ▼                     │
                     │         ┌──────────────┐            │
                     │         │  Cancelled   │            │
-                    │         │ refund@lock │            │
+                    │         │  no refund  │            │
                     │         └──────┬───────┘            │
                     │                │                     │
                     │         (time passes)                │
@@ -61,7 +58,7 @@ rather than Box primitives.
                     │                ▼                     │
                     │         ┌──────────────┐            │
                     │         │   Expired    │            │
-                    │         │ refund@lock │            │
+                    │         │ never used  │            │
                     │         └──────┬───────┘            │
                     │                │                     │
                     │                │ Renew               │
@@ -71,6 +68,8 @@ rather than Box primitives.
                               │ (new period) │
                               └──────────────┘
 ```
+
+`CancelV1` marks the subscription `Cancelled` and spends a nullifier; no refund path exists. `SubscriptionState::Expired` is never assigned, and `RenewV1` requires `Active`.
 
 ## Trust Model
 
@@ -90,12 +89,12 @@ The subscription grants a **capability** derived via Poseidon hash:
 
 ```rust
 capability = PoseidonHash(
-    subscriber_pubkey,  // Who
-    plan_id,           // What plan
-    subscription_id,   // Which subscription
-    permissions,        // What they can do
-    lock_until_block,  // Until when
-    nonce              // Unpredictable
+    DOMAIN_COMMITMENT = 4,
+    subscriber_pub_x, subscriber_pub_y,
+    plan_id,
+    subscription_id,
+    lock_until_block,
+    nonce
 );
 ```
 
@@ -106,14 +105,7 @@ capability = PoseidonHash(
 
 ### Endowment Fund Insurance
 
-Each subscription splits the deposit:
-
-| Share | Destination | Purpose |
-|-------|-------------|---------|
-| `price` | Treasury | DAO governance funding |
-| `endowment_share` | Endowment Fund | Insurance reserve |
-
-If the service fails or is malicious, the DAO can authorize refunds from the endowment fund.
+Not implemented. `SubscribeV1` requires one `transfer_v1` child for `plan.price` and stores it as the subscription deposit; `Plan.treasury_share`/`endowment_share` are stored but never read and no endowment account exists.
 
 ## Entrypoints
 
@@ -121,7 +113,7 @@ If the service fails or is malicious, the DAO can authorize refunds from the end
 |----------|--------|-------------|
 | `InitializeV1` | `0x00` | Initialize contract with DAO parameters |
 | `SubscribeV1` | `0x01` | Create new subscription |
-| `CancelV1` | `0x02` | User cancels, refund at lock |
+| `CancelV1` | `0x02` | User cancels; marks the subscription Cancelled and spends a nullifier (no refund path; Expired is never assigned) |
 | `RenewV1` | `0x03` | Extend subscription period |
 | `VerifyAccessV1` | `0x04` | ZK proof of valid subscription |
 | `DaoControlV1` | `0x05` | DAO governance actions |
@@ -129,7 +121,9 @@ If the service fails or is malicious, the DAO can authorize refunds from the end
 
 ## Composability: Subscription + DAO-Escrow
 
-This contract demonstrates DarkWow's **composable contract pattern** through integration with DAO-Escrow.
+No DAO-Escrow integration is implemented: `subscribe.zk`'s only public instances are the subscription id commitment and the tx pair, and the DAO-Escrow fields carried in `SubscribeParamsV1` (`dao_escrow_bulla`, `dao_membership_note`, `dao_escrow_merkle_root`, `dao_merkle_proof`, `dao_leaf_pos`) are not verified by any circuit or child call; the only child call is `promissory_note::transfer_v1`.
+
+The diagram and flow below are design sketches, not implemented behaviour.
 
 ### The Pattern
 
@@ -179,18 +173,7 @@ membership_note = poseidon_hash(
 # Note stored in DAO-Escrow's Merkle tree
 ```
 
-**2. Subscription Verifies Membership** (`subscribe.zk` Phase 5):
-```zk
-# Verify DAO-Escrow membership via Merkle proof
-dao_root = merkle_root(dao_leaf_pos, dao_path, dao_membership_note);
-constrain_equal_base(dao_root, dao_escrow_merkle_root);
-
-# Verify membership hasn't expired
-less_than_strict(current_block, dao_membership_expiry);
-
-# Verify member public key matches subscription
-constrain_equal_base(dao_member_pub_x, subscriber_pub_x);
-```
+**2. No membership verification exists in `subscribe.zk`** — its only public instances are `derived_id` and the transaction pair; DAO-Escrow membership is not checked.
 
 ### Benefits
 
@@ -241,63 +224,22 @@ DAO-Escrow membership note or membership root in `subscribe.zk`.
 
 **Proves**:
 1. Subscriber knows the secret key
-2. `current_block < lock_until_block` (still active)
-3. Capability digest matches expected
-4. Claimed tier >= required tier (tiered access check)
+2. The derived capability hash matches the capability carried in the call
+3. The host separately checks that the stored subscription is `Active` and
+   `current_block < lock_until_block`
 
 **Use Cases**:
 - Gated content access
 - Service authentication
 - API rate limiting
 
-## Permission Checking: Tiered Access vs Bitmask Access
+## Access Capability
 
-The subscription contract supports two permission models:
-
-### Tiered Access (Current Implementation)
-
-The circuit uses a tiered approach that **reveals tier level on-chain**:
-
-```zk
-# Tier definitions:
-#   TIER_BASIC = 1    -> READ only
-#   TIER_PREMIUM = 2  -> READ + WRITE
-#   TIER_ADMIN = 3    -> READ + WRITE + ADMIN
-
-# Check claimed_tier >= required_tier
-less_than_strict(required_tier - 1, permissions_claimed);
-```
-
-**Privacy Consideration**: The tier level (1, 2, or 3) is revealed on-chain. Anyone observing can tell if a subscriber has BASIC, PREMIUM, or ADMIN tier access.
-
-**Tradeoffs**:
-- ✅ Prevents unauthorized access (tier must be >= required)
-- ✅ Works with sound `less_than_strict` opcode
-- ❌ Reveals tier level (privacy consideration)
-- ❌ Cannot have arbitrary bitmask combinations (e.g., READ+ADMIN without WRITE)
-
-### True Bitmask Access (Future Enhancement)
-
-With `base_div` now implemented (0x58), true bitmask checking is achievable:
-
-```zk
-# Bit definitions:
-#   READ = 0b0001
-#   WRITE = 0b0010
-#   ADMIN = 0b0100
-
-# Goal: Verify (claimed & required) == claimed
-# Meaning: all bits in 'required' are also set in 'claimed'
-
-# With base_div, we can verify bitwise subset relationship:
-# The check (claimed & ~required) == 0 requires base_div for bitwise AND
-# This would preserve zero-knowledge (only "has access" vs "doesn't")
-```
-
-**Benefits of Bitmask Access**:
-- ✅ No tier level leak
-- ✅ Arbitrary permission combinations
-- ✅ True zero-knowledge permission verification
+`verify_access.zk` proves a capability hash over `(subscriber_pub_x, subscriber_pub_y, plan_id,
+subscription_id, lock_until_block, nonce)` with domain `DOMAIN_COMMITMENT`. The host compares it
+with `Subscription::access_capability` and checks that the stored subscription is `Active` and
+`current_block < lock_until_block`. No tier or bitmask is checked by the circuit; the leftover
+`permissions_claimed` and `permissions` fields are not read by `verify_access_v1`.
 
 ## Cross-Chain Integration
 
@@ -317,7 +259,7 @@ Ethereum                          DarkWow
     │◄────────────────────────────────│
 ```
 
-DarkWow's `bridge` contract (with relayer infrastructure) handles the cross-chain payment. The subscription contract integrates at step 3 - verifying the bridge deposit completed before activating the subscription.
+No bridge integration exists in the subscription contract; `SubscribeV1` verifies only a `promissory_note::transfer_v1` child and no bridge deposit.
 
 See [Bridge Contract](bridge.md) for full cross-chain transfer details.
 
@@ -325,11 +267,11 @@ See [Bridge Contract](bridge.md) for full cross-chain transfer details.
 
 | Component | Integration Point |
 |-----------|-------------------|
-| `promissory_note` | Token transfers for deposits and refunds |
+| `promissory_note` | Plan payments (`SubscribeV1`/`RenewV1`) and `DaoControlV1` EndowmentWithdraw |
 | `dao_escrow` | Governance for subscription parameters |
 | `dao_escrow` | Treasury and endowment fund management |
-| `bridge` | Cross-chain subscription payments |
-| `bridge` | Cross-chain payment settlement |
+| `bridge` | No bridge integration exists |
+| `bridge` | No cross-chain payment integration exists |
 
 ## MVP Status
 

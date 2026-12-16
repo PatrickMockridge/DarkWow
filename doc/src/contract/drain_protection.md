@@ -27,9 +27,7 @@ withdrawal amount; that is a protocol change, not a contract patch.
 
 **Not implemented as the design describes.** `InitializeV1` writes the genesis
 `PURSE_CONTRACT_ID` and `BOX_CONTRACT_ID` into this contract's info tree, and neither is
-ever called — no entrypoint makes a Purse or Box child call. Every value-moving entrypoint
-(`ExitV1`, `TransferV1`) requires exactly **one** child, `promissory_note::transfer_v1
-(0x04)`, and `ExecuteV1` requires one child, `multisig::FinalizeV1 (0x03)`. Value and spend
+ever called — no entrypoint makes a Purse or Box child call. `ExitV1` is refused before any child or state read (`CustodyModelUnavailable`). `TransferV1` requires exactly one `promissory_note::transfer_v1 (0x04)` child, and `ExecuteV1` requires one `multisig::FinalizeV1 (0x03)` child. Value and spend
 authority both travel through other contracts today.
 
 The composition the contract is being built toward:
@@ -63,7 +61,7 @@ See [Purse](purse.md) and [Box](box.md) for the genesis primitives.
 │                        DrainProtection Contract                               │
 ├─────────────────────────────────────────────────────────────────────────────┤
 │                                                                              │
-│  All features are OPTIONAL and configurable by the contract deployer.        │
+│  Only a simplified subset is implemented; see the note below.                │
 │  DAO members control features via governance proposals.                       │
 │                                                                              │
 ├─────────────────────────────────────────────────────────────────────────────┤
@@ -82,9 +80,11 @@ See [Purse](purse.md) and [Box](box.md) for the genesis primitives.
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
 
+Among the listed features only a simplified rate limit (threshold `total_funds * base_rate_bps / 10_000`, with `total_funds` never incremented from 0), lock/unlock timelocks, authority-gated propose/vote, multisig-approval-gated execution, and `UpdateConfigV1` for `rate_limit`/`multisig_group_id`/`spend_authority` are implemented. Graduated tiers, exit queue, circuit breaker, guardian pause, observation period, split proposals, no-loss reserve and dead-man's switch are model-only data and are not enforced.
+
 ## Deployer Control
 
-The **contract deployer** chooses which protections to enable at initialization:
+The **contract deployer** does not currently choose protections at initialization: `InitializeV1` ignores `params.drain_config` and stores `DrainConfig::default()` with `multisig_group_id = 0`. No entrypoint reads the stored config.
 
 `DrainConfig` is built field by field. There are **no** `full()`, `conservative()` or `minimal()`
 presets and no `graduated_tiers` field — this example showed all four until 2026-10-12. The struct

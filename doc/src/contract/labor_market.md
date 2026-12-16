@@ -4,9 +4,9 @@ A job/labor market built on DarkWow primitives: escrow for payments, DAO for dis
 
 ## Composition
 
-**Not implemented as described.** The crate defines `LABOR_CONTRACT_PURSE_CONTRACT_ID` and
-writes it to its info tree, but no entrypoint calls Purse. The child calls the code actually
-enforces are:
+**Not implemented as described.** The crate defines `LABOR_CONTRACT_PURSE_CONTRACT_ID` but
+never writes it to its info tree or uses it; no entrypoint calls Purse. The child calls the code
+actually enforces are:
 
 | Entrypoint | Child call |
 |---|---|
@@ -14,6 +14,9 @@ enforces are:
 | `confirm_delivery_v1`, `refund_v1`, `cancel_job_v1` | `promissory_note::transfer_v1 (0x04)` |
 | `submit_deliverable_v1`, `submit_git_deliverable_v1` | `attestation::VerifyClaimV1` |
 | `dispute_v1` | `dao_escrow::ProposeClaimV1` |
+| `create_job_with_milestones_v1`, `confirm_milestone_v1`, `create_job_with_milestones_and_capability_v1`, `create_job_with_capability_v1` | `promissory_note::transfer_v1 (0x04)` |
+| `initiate_dispute_v1` | `dao_escrow::ProposeClaimV1 (0x07)` |
+| `accept_job_with_capability_v1` | `identity::VerifyCapabilityV1 (0x06)` |
 
 So the payment is a promissory-note transfer held by the job record, verification is
 attestation's, and disputes go to **dao_escrow** — not to `escrow`, despite the design note
@@ -30,7 +33,10 @@ validating only that the child call targets the correct genesis Purse ContractId
 2. **Attestation-based verification**: Deliverables verified via the attestation contract
 3. **Multiple delivery types**: Generic (zip hash) and Git (commit hash)
 4. **Dispute resolution**: DAO governance handles contested jobs
-5. **Privacy**: Payment amounts hidden via Pedersen commitments, parties derived from secrets
+5. **Privacy**: Payment amounts should be hidden via Pedersen commitments and parties derived
+   from secrets. **Current status:** `Job` stores `payment_amount` and
+   `employer_pubkey`/`worker_pubkey` in plaintext alongside `payment_commit`, so amounts and
+   party keys are visible on-chain.
 
 ## Composability
 
@@ -193,7 +199,6 @@ All circuits use **proven opcodes only**:
 
 - `ec_mul_base`: Public key derivation
 - `poseidon_hash`: Commitments, nullifiers
-- `less_than_strict`: Block-based time locks (constrain-only)
 - `constrain_equal_base`: Equality checks
 
 No grey-market opcodes (`LessThanOrEqual`, `IsEqualBase`).
@@ -206,15 +211,19 @@ All 9 circuits compiled to `.zk.bin`:
 |---------|-------------|--------|
 | `create_job.zk` | employer_pub, attestation_id | Employer knows secret |
 | `accept_job.zk` | job_id, worker_pub | Worker knows secret |
-| `accept_job_with_capability.zk` | job_id, worker_pub, capability_proof | Worker holds O-Cap credential |
-| `submit_deliverable.zk` | job_id, claim_id, worker_pub, nullifier | Worker assigned, deadline not passed, valid claim |
-| `submit_git_deliverable.zk` | job_id, claim_id, worker_pub, nullifier | Same + git claim verified |
+| `accept_job_with_capability.zk` | spent_nullifier, job_id, worker_pub_x, worker_pub_y, capability_id, tx_binding, tx_nonce | Worker knows a secret matching the exposed pubkey and derives a tagged `ACCEPT_WITH_CAP_TAG` nullifier; the capability predicate is not proved here and the capability check is host-side (not fully enforced) |
+| `submit_deliverable.zk` | spent_nullifier, job_id, worker_pub_x, worker_pub_y, tx_binding, tx_nonce | Worker knows a secret matching the exposed pubkey and derives a tagged `SUBMIT_TAG` nullifier; assignment, deadline, claim validity and claim_id binding are host-side (and not fully enforced) |
+| `submit_git_deliverable.zk` | spent_nullifier, job_id, worker_pub_x, worker_pub_y, tx_binding, tx_nonce | Same, with tagged `GIT_SUBMIT_TAG` nullifier; assignment, deadline, claim validity and claim_id binding are host-side (and not fully enforced) |
 | `confirm_delivery.zk` | job_id, employer_pub, nullifier | Employer authorizes release |
 | `milestone_payment.zk` | spent_nullifier, job_id, employer_pub_x, employer_pub_y, milestone_payment_amount, tx_binding, tx_nonce | Employer knows the secret; the amount is 64-bit bounded; the transaction is bound. **It proves nothing about a milestone** — no index is a public input, and no index reaches any circuit. Which milestone a payment is for, and that the amount is the job's recorded figure for it, are enforced host-side by `confirm_milestone_v1` (register OBL-C207, OBL-C96) |
-| `dispute.zk` | job_id, disputer_pub, dao_bulla, nullifier | Disputer is party to job |
-| `refund.zk` | job_id, employer_pub, nullifier | Deadline passed, employer authorizes |
+| `dispute.zk` | spent_nullifier, job_id, disputer_pub_x, disputer_pub_y, dispute_reason_hash, tx_binding, tx_nonce | Disputer knows a secret for the exposed pubkey and derives a tagged nullifier; it proves neither party membership nor `dao_bulla` |
+| `refund.zk` | spent_nullifier, job_id, employer_pub_x, employer_pub_y, refund_amount, tx_binding, tx_nonce | Employer knows a secret for the exposed pubkey and derives a tagged nullifier; no deadline check |
 
-*(Corrected 2026-10-08: the `milestone_payment.zk` row read `job_id, milestone_id, employer_pub, nullifier` over "Milestone completed, employer authorizes payment" — two claims and neither true, since that circuit has no milestone input and consults no milestone state. The **other eight rows are abbreviations of their circuits' instance lists rather than corrections owed** — two of `create_job.zk`'s five, for instance — and none has been re-verified against its `.zk`; that re-verification is what `OBL-C207` records as unmeasured.)*
+*(Corrected 2026-10-08: the `milestone_payment.zk` row read `job_id, milestone_id, employer_pub, nullifier` over "Milestone completed, employer authorizes payment" — two claims and neither true, since that circuit has no milestone input and consults no milestone state. The `accept_job_with_capability.zk`, `submit_deliverable.zk`, `submit_git_deliverable.zk`, `dispute.zk` and `refund.zk` rows have since been re-verified against their `.zk` files; the remaining rows are abbreviations of their circuits' instance lists rather than corrections owed — two of `create_job.zk`'s five, for instance — and none has been re-verified against its `.zk`; that re-verification is what `OBL-C207` records as unmeasured.)*
+
+**Refund status:** `refund.zk` has no deadline check, and `refund_v1` neither checks
+`deadline_block` nor compares the caller public key to the job's employer. The requirement stands
+that refunds enforce both the deadline and employer authorization.
 
 ## Dispute Resolution Flow
 
@@ -238,13 +247,13 @@ All 9 circuits compiled to `.zk.bin`:
 
 1. **Attestation binding**: The attestation_id is committed in `create_job.zk`. Worker cannot bypass attestation verification.
 
-2. **Claim verification**: Actual deliverable verification is handled by the attestation contract. Labor market only verifies claim existence and validity.
+2. **Claim verification**: Deliverables must be backed by a valid attestation claim bound to the job. **Current status:** `submit_deliverable_v1` and `submit_git_deliverable_v1` only check the child's selector (`0x04`), its contract id (the stored attestation id), and that `params.claim_id != 0`; they never decode the child or bind its `claim_id`/`attestation_id` to `params.claim_id` or `job.attestation_id`. (The Attestation child verifies its own claim predicate, but it may be any valid claim/attestation.)
 
-3. **Deadline enforcement**: `less_than_strict` in circuits ensures deadlines are enforced at circuit level.
+3. **Deadline enforcement**: Deadlines must be enforced. **Current status:** no `labor_market` circuit contains `less_than_strict` or any deadline logic, and no handler checks `deadline_block` against the current block.
 
 4. **Double-submission prevention**: Nullifiers prevent worker from submitting multiple times.
 
-5. **Authorization**: Only employer can confirm or refund. Only assigned worker can submit deliverable.
+5. **Authorization**: Only employer can confirm or refund. Only assigned worker can submit deliverable. **Current status:** the handlers do not compare caller public keys to the `Job`'s stored `employer_pubkey`/`worker_pubkey`, so this authorization is not enforced host-side.
 
 6. **DAO as arbiter**: Disputes go to governance, not a single party.
 
@@ -265,7 +274,7 @@ All 9 circuits compiled to `.zk.bin`:
 
 ## O-Cap Integration (Capability-Aware Jobs)
 
-With O-Cap authorization (Identity contract 0x09-0x0d), jobs can require workers to prove specific capabilities without revealing identity.
+With O-Cap authorization (Identity contract opcodes 0x04-0x08, including `VerifyCapabilityV1` 0x06), jobs can require workers to prove specific capabilities without revealing identity.
 
 ### New Function IDs
 
@@ -335,22 +344,27 @@ pub struct Job {
 
 ### ZK Circuit: `accept_job_with_capability.zk`
 
-The circuit verifies:
-- Worker knows their secret key
-- Worker's public key is correctly derived
-- Capability predicate result is 1 (satisfied)
-
-In addition to the ZK proof, the on-chain instruction phase validates a child call to `Identity::VerifyCapabilityV1 (0x06)`. This cross-contract call provides on-chain verification that the Identity contract recognizes the capability as valid and non-revoked — the ZK proof proves the predicate, the child call proves the capability exists on-chain.
+The circuit (`AcceptJobWithCapabilityV2`) proves that the worker knows the secret for the exposed
+`worker_pub_x`/`worker_pub_y`, derives a tagged `ACCEPT_WITH_CAP_TAG` `spent_nullifier`, and
+exposes `job_id`, `worker_pub_x`, `worker_pub_y`, `capability_id`, `tx_binding` and `tx_nonce`.
+It does **not** prove a capability predicate result or that the worker holds an O-Cap credential.
 
 ```zk
 worker_pub = ec_mul_base(worker_secret, NULLIFIER_K);
-derived_pub_x = ec_get_x(worker_pub);
-constrain_equal_base(derived_pub_x, worker_pub_x);
-
-# Verify capability predicate is satisfied
-ONE = witness_base(1);
-constrain_equal_base(capability_predicate_result, ONE);
+constrain_equal_base(ec_get_x(worker_pub), worker_pub_x);
+constrain_equal_base(ec_get_y(worker_pub), worker_pub_y);
+spent_nullifier = poseidon_hash(DOMAIN_NULLIFIER, ACCEPT_WITH_CAP_TAG, job_id, worker_secret);
+constrain_instance(spent_nullifier);
+constrain_instance(job_id);
+constrain_instance(worker_pub_x);
+constrain_instance(worker_pub_y);
+constrain_instance(capability_id);
 ```
+
+The capability requirement is checked host-side: the instruction phase requires a child call to
+`Identity::VerifyCapabilityV1 (0x06)` and compares `capability_id` with the job's
+`required_capability_id`. The child verifies the capability on-chain; the ZK proof does not
+prove the predicate.
 
 ### Benefits
 
@@ -365,7 +379,7 @@ Labor Market uses cross-contract child calls to delegate authorization, verifica
 
 ### Identity Verification (0x0d → 0x06)
 
-`AcceptJobWithCapabilityV1` requires a child call to `Identity::VerifyCapabilityV1 (0x06)`. The Identity contract verifies on-chain that the worker's capability exists and has not been revoked. This is a defense-in-depth pattern: the ZK proof verifies the predicate, and the child call verifies the capability's on-chain state.
+`AcceptJobWithCapabilityV1` requires a child call to `Identity::VerifyCapabilityV1 (0x06)`. The Identity contract verifies on-chain that the worker's capability exists and has not been revoked. This is the capability check: the ZK proof does not prove the predicate; the child call verifies the capability's on-chain state, and the parent compares the child's `capability_id` with the job's required capability.
 
 ### Attestation Verification (0x02, 0x03 → 0x04)
 
@@ -377,7 +391,7 @@ Labor Market uses cross-contract child calls to delegate authorization, verifica
 
 ### Money Transfer (multiple → 0x04)
 
-`CreateJobV1`, `ConfirmDeliveryV1`, `RefundV1`, `CancelV1`, and `CreateJobWithCapabilityV1` all require a child call to `promissory_note::TransferV1 (0x04)` for payment escrow and release.
+`CreateJobV1`, `ConfirmDeliveryV1`, `RefundV1`, `CancelV1`, `CreateJobWithCapabilityV1`, `CreateJobWithMilestonesV1`, `ConfirmMilestoneV1`, and `CreateJobWithMilestonesAndCapabilityV1` all require a child call to `promissory_note::TransferV1 (0x04)` for payment escrow and release.
 
 ## See Also
 - [Contract Manifest](../arch/manifest.md) — On-chain ABI for this contract

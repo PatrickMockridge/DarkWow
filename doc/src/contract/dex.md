@@ -70,7 +70,7 @@ Bob wants: 1 ETH ↔ 100 DRKW (Alice's offer)
 1. Proposal: Alice locks 100 DRKW, creates swap proposal
 2. Acceptance: Bob locks 1 ETH, accepts swap
 3. Execution: Atomic swap executes
-4. Timeout: Auto-refund if no acceptance
+4. Timeout: no automatic refund; the proposer must submit `CancelSwapV1` (0x04) with a `promissory_note::transfer_v1` child
 ```
 
 ### Why This Works as Level 0
@@ -106,12 +106,7 @@ Different DEX deployments can choose different transparency levels at deployment
 
 ### Per-Level Circuit Availability
 
-| Circuit | Dark | Aggregate | Anonymized | Full |
-|---------|------|-----------|------------|------|
-| `execute_swap_slippage.zk` | ❌ | ✅ | ✅ | ✅ |
-| `execute_swap_fee.zk` | ❌ | ✅ | ✅ | ✅ |
-
-Higher transparency levels enable more sophisticated market-making circuits.
+The transparency level is stored configuration only; no entrypoint or circuit dispatch is gated by it and all eight circuits are callable at every level.
 
 ## Promissory Note Lifecycle Integration
 
@@ -127,12 +122,7 @@ token exchange between participants but does not mint, burn, or redeem tokens.
 | ExecuteSwapSlippageV1 | TransferV1 (0x04) | The same move, with a slippage bound |
 | CancelSwapV1 | TransferV1 (0x04) | Refund proposer on cancel |
 
-Every swap entrypoint requires **two** child calls, each a `TransferV1`: one
-moving Alice's token to Bob and one moving Bob's token to Alice. The swap's
-atomicity is the *transaction's* — both transfers are children of the same
-transaction, so the chain applies them together or not at all — and each
-entrypoint's circuit binds both children's `FuncRef`s, so neither can be
-substituted. Cancel operations use `TransferV1` to refund locked tokens.
+`ExecuteSwapV1`, `ExecuteSwapFeeV1` and `ExecuteSwapSlippageV1` require **two** `TransferV1` children; `CancelSwapV1` requires **one** `TransferV1` child; `CreateSwapV1` and `AcceptSwapV1` validate no child calls.
 
 *Corrected 2026-10-11 (`F-512`).* This table said `otc_swap_v1 (0x05)` for the
 three swap operations, and the paragraph here said the DEX "delegates swap
@@ -152,9 +142,7 @@ carry no protocol-level restrictions.
 
 ### Cross-Contract Validation
 
-Child calls validate `contract_id` to prevent routing attacks. Value commit
-validation is handled by the otc_swap contract for 0x05 calls and is not
-performed for TransferV1 refunds.
+Where child calls are validated, they must target the configured `promissory_note` contract id and carry selector `0x04` (`promissory_note::transfer_v1`); DEX performs no `validate_child_value_commit` check on any child, including execute and cancel paths.
 
 ## ZK Circuits
 
@@ -174,9 +162,9 @@ Eight ZK circuits power the DEX:
 ### Data Structures
 
 ```
-Lock Commitment = H(secret, token, amount)
-Swap ID = H(proposer_lock, request_token, request_amount)
-Nullifier = H(secret)
+Lock Commitment = H(DOMAIN_CAP_COMMIT=4, H(DOMAIN_SIGNATURE_SECRET=7, secret), token, amount, spend_hook=0, user_data=0, blind)
+Swap ID = H(DOMAIN_CAP_COMMIT=4, proposer_lock, request_token, request_amount)
+Nullifier = H(DOMAIN_NULLIFIER=1, secret, proposer_lock)
 ```
 
 ## Signature Verification

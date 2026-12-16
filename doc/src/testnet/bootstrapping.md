@@ -34,13 +34,17 @@ machine before going multi-machine.
 # From the repo root
 docker compose -f contrib/docker/darkwow-testnet/docker-compose.yml up -d
 
-# Wait for containers to start and mining to begin (~30s), then check block height
+# Wait for containers to start and mining to begin (~30s), then check block height.
+# The default rpc_listen is tcp://127.0.0.1:31345 (raw TCP JSON-RPC); HTTP/1.1 is
+# served only when the URL scheme is prefixed `http+` (e.g. http+tcp://127.0.0.1:31345).
+# The curl commands below assume that http+tcp prefix is configured; otherwise send
+# JSON-RPC over raw TCP.
 curl -s http://127.0.0.1:31345 -X POST \
     -H 'Content-Type: application/json' \
     -d '{"method":"blockchain.get_height","params":[],"id":1}'
 
-# Check P2P connections on node0
-curl -s http://127.0.0.1:31345 -X POST \
+# Check P2P connections on node0 (p2p.get_info is a management-RPC method, port 31346)
+curl -s http://127.0.0.1:31346 -X POST \
     -H 'Content-Type: application/json' \
     -d '{"method":"p2p.get_info","params":[],"id":1}'
 
@@ -70,6 +74,8 @@ Then start the miner:
 docker run -d --name dwow-node --network=host \
     -e ROLE=dwowd \
     -e NETWORK=darkwow-testnet \
+    -e NODE_ROLE=miner \
+    -e NODE_NAME=node0 \
     -e P2P_PORT=31342 \
     -e RPC_PORT=31345 \
     -e STRATUM_PORT=31347 \
@@ -78,6 +84,7 @@ docker run -d --name dwow-node --network=host \
     -e THRESHOLD=3 \
     -e TARGET_BLOCK_TIME=120 \
     -e EXTERNAL_ADDR=<this-machine-ip>:31342 \
+    -v /path/to/keys.toml:/run/config/keys.toml:ro \
     -v /data/dwowd:/root/.local/share/dwow/dwowd \
     darkwow-testnet:latest
 ```
@@ -88,8 +95,9 @@ with the machine's LAN IP address.
 ### Verify the Mesh
 
 ```bash
-# On any miner — check P2P connections
-curl -s http://127.0.0.1:31345 -X POST \
+# On any miner — check P2P connections via the management RPC (port 31346;
+# requires the http+tcp scheme prefix for curl)
+curl -s http://127.0.0.1:31346 -X POST \
     -H 'Content-Type: application/json' \
     -d '{"method":"p2p.get_info","params":[],"id":1}'
 
@@ -120,7 +128,7 @@ mount the file:
 #   [node0]
 #   wallet_secret = "<64 hex chars>"
 docker run -d --name dwow-node --network=host \
-    -e ROLE=dwowd -e NETWORK=darkwow-testnet -e NODE_NAME=node0 \
+    -e ROLE=dwowd -e NETWORK=darkwow-testnet -e NODE_ROLE=miner -e NODE_NAME=node0 \
     -v /path/to/keys.toml:/run/config/keys.toml:ro \
     ... \
     darkwow-testnet:latest
@@ -139,25 +147,17 @@ localnet = false
 ```
 
 ```bash
-./target/release/dwow_wallet -n darkwow-testnet scan
-./target/release/dwow_wallet -n darkwow-testnet wallet balance
+WALLET_NAME=node0 KEYS_FILE=keys.toml ./target/release/dwow_wallet -n darkwow-testnet scan
+WALLET_NAME=node0 KEYS_FILE=keys.toml ./target/release/dwow_wallet -n darkwow-testnet wallet balance
 ```
+
+`WALLET_NAME` selects the `keys.toml` section and `--keys`/`KEYS_FILE` names the
+file; without both, the wallet fails with `WALLET_NAME not set` (or "no keys.toml
+provided") before scanning.
 
 If no public full node is known, use one of the testnet mining nodes from the
 LAN setup above as the peer. The seed only helps miners find each other; it is
 not a block source.
-
-**Alternative — Auto-generated keypair:**
-
-If no `WALLET_SECRET` or `WALLET_SECRET_FILE` is provided, the daemon
-auto-generates a random keypair on first startup. The secret exists only inside
-the container's datadir. Mining rewards are unspendable until the secret is
-imported into a wallet.
-
-The `docker exec cat mining_secret` pattern is **not recommended** for
-production — it exposes the secret in shell history and treats the container
-filesystem as a secrets store. Pre-generate a keypair and provision it via
-SSH or config management instead.
 
 ## Phase 3: Internet Expansion
 
@@ -219,6 +219,8 @@ at a time, for reproducible results.
 docker run -d --name dwow-node --network=host \
     -e ROLE=dwowd \
     -e NETWORK=darkwow-testnet \
+    -e NODE_ROLE=miner \
+    -e NODE_NAME=node0 \
     -e P2P_PORT=31342 \
     -e RPC_PORT=31345 \
     -e STRATUM_PORT=31347 \
@@ -228,6 +230,7 @@ docker run -d --name dwow-node --network=host \
     -e MINING_THREADS=<cores> \
     -e THRESHOLD=3 \
     -e TARGET_BLOCK_TIME=120 \
+    -v /path/to/keys.toml:/run/config/keys.toml:ro \
     -v /data/dwowd:/root/.local/share/dwow/dwowd \
     darkwow-testnet:latest
 ```
@@ -237,7 +240,7 @@ restarts, so the node remembers peers it has connected to.
 
 ### Monitoring
 
-- Health check: `curl http://<node>:31345 -X POST -H 'Content-Type: application/json' -d '{"method":"blockchain.get_height","params":[],"id":1}'`
+- Health check: `curl http://<node>:31345 -X POST -H 'Content-Type: application/json' -d '{"method":"blockchain.get_height","params":[],"id":1}'` — works only with the `http+tcp://` scheme configured; otherwise send raw TCP JSON-RPC to `tcp://<node>:31345`
 - Docker log rotation: configure `max-size` and `max-file` in the Docker daemon or use `--log-opt` on `docker run`
 - Data backup: periodic snapshots of `/data/dwowd` and `/data/lilith`
 

@@ -1,6 +1,6 @@
 # Pool Stake Contract
 
-A composable contract that enables pooled coverage for relayer withdrawals. Stakers deposit capital into a shared pool to provide guaranteed withdrawal coverage for relayers, earning a share of bridge fees in return.
+A composable contract that enables pooled coverage for relayer withdrawals. Stakers deposit capital into a shared pool to provide guaranteed withdrawal coverage for relayers; bridge-fee share accrual is not implemented (`ClaimFeesV1` finds `accumulated_fees` at 0 and returns `NoEarnings`).
 
 ## Token Movement
 
@@ -33,7 +33,7 @@ This contract solves the coverage requirements problem for relayer withdrawals:
    Bridge contract          Stakers earn              Earn fee share
    uses coverage            proportional to            for providing
    to execute               their coverage             coverage backing
-   guaranteed              contribution
+   guaranteed              contribution              (not implemented)
 ```
 
 ### Pool Stake Flow
@@ -42,7 +42,7 @@ This contract solves the coverage requirements problem for relayer withdrawals:
 2. **Join Pool**: Stakers deposit capital to provide coverage
 3. **Allocate Coverage**: When a relayer needs guaranteed withdrawal, coverage is allocated
 4. **Release/Slash**: On success, coverage is released; on failure, coverage is slashed
-5. **Claim Fees**: Stakers earn a proportional share of bridge fees
+5. **Claim Fees**: Stakers would earn a proportional share of bridge fees; fee accrual is not implemented, so `ClaimFeesV1` returns `NoEarnings`
 
 ## Contract Functions
 
@@ -123,8 +123,8 @@ pub struct CoverageAllocation {
 
 | Role | Deposit | Earn | Risk |
 |------|---------|------|------|
-| Staker | Coverage capital | Bridge fee share | Slashing on failed withdrawal |
-| Relayer | None | Full bridge fees | Premium paid for guaranteed mode |
+| Staker | Coverage capital | Bridge fee share (not implemented) | Slashing on failed withdrawal |
+| Relayer | None | Full bridge fees (not implemented) | Premium paid for guaranteed mode |
 
 ### Coverage Ratio
 
@@ -140,12 +140,17 @@ For example, a pool with 1M DAI staked and 80% coverage ratio:
 
 ### Fee Distribution
 
-When a guaranteed withdrawal executes successfully:
+**Intended design (not implemented):** When a guaranteed withdrawal executes successfully:
 
 ```
 relayer_fees = bridge fees earned
 staker_share = relayer_fees × coverage_used / total_allocated_coverage
 ```
+
+**Status:** No fee accrual is implemented. `PoolMemberStake.accumulated_fees` is initialized
+to 0 and no handler increments it; `ClaimFeesV1` rejects a stake whose `accumulated_fees` is
+0 and otherwise pays and zeroes it. The coverage-share formula above describes intended
+design, not current behaviour.
 
 ## Comparison with Betting Stake
 
@@ -153,13 +158,14 @@ staker_share = relayer_fees × coverage_used / total_allocated_coverage
 |--------|---------------|------------|
 | Purpose | Pay betting winnings | Provide withdrawal coverage |
 | Risk | Absorb bet losses | Slash on failed withdrawal |
-| Earnings | House edge share | Bridge fee share |
+| Earnings | House edge share | Bridge fee share (not implemented) |
 | Pooled | Yes | Yes |
 
 ## Promissory Note Lifecycle Integration
 
 The Pool Stake contract is a **token mover** in the Promissory Note ecosystem — it pools
-staker capital for withdrawal coverage and distributes fees via TransferV1.
+staker capital for withdrawal coverage and intends to distribute fees via TransferV1;
+no fee accrual is implemented.
 
 ### Why Pool Stake Uses TransferV1
 
@@ -169,7 +175,7 @@ All Pool Stake PN child calls use **TransferV1 (0x04)** exclusively:
 |-----------|--------------|----------------------|
 | JoinPoolV1 | TransferV1 | Staker deposits capital into the coverage pool |
 | LeavePoolV1 | TransferV1 | Contract returns stake to staker after cooldown |
-| ClaimFeesV1 | TransferV1 | Contract pays accumulated bridge fees to staker |
+| ClaimFeesV1 | TransferV1 | Contract pays accumulated bridge fees to staker (unreachable until accrual is implemented) |
 
 This is architecturally correct: Pool Stake manages existing tokens on behalf of
 stakers. It does not mint or burn — tokens are promissory-note commitments moved by PN transfers;
@@ -179,7 +185,8 @@ the stablecoin's mint/redeem arms are currently refused ([stablecoin](stablecoin
 
 Pool Stake pools capital to provide withdrawal coverage guarantees. Coverage is
 allocated when a relayer requests a guaranteed withdrawal and released or slashed
-depending on execution outcome. Stakers earn a proportional share of bridge fees.
+depending on execution outcome. Stakers are intended to earn a proportional share of
+bridge fees; no fee accrual is implemented (see Fee Distribution Status).
 
 ### Cross-Contract Validation
 

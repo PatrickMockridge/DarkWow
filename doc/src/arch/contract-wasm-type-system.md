@@ -1934,9 +1934,7 @@ a shared rule, the text forwards to Part A rather than duplicating.
 
 ### C.0.1 The N^K State Space
 
-**Theorem (ComplexityJump.lean: `l1_exceeds_l2`).** For any L1 contract with
-N concurrent anonymous objects and K sequential operations, the valid state
-trajectory count is `T(C, N, K) = N^K`. For L2, `T(C, K) = 1`.
+**Theorems (ComplexityJump.lean: `l1_power_trajectories`, `l2_singleton_trajectory`, `l1_exceeds_l2`).** For any N and K, `l1TrajectoryCount N K = N^K` and `l2TrajectoryCount K = 1`; for N ≥ 2 and K ≥ 1, `l1_exceeds_l2` proves `l1TrajectoryCount N K > l2TrajectoryCount K`.
 
 The proof uses only core Lean 4 (induction on K, `Nat.pow_succ`,
 `Nat.mul_le_mul`). Helper lemmas `pow_ge_one` and `pow_gt_one` establish

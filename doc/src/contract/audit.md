@@ -39,7 +39,7 @@ an omission would say the same thing less honestly.
 | Circuit breaker | Bridge | **Absent.** No `GUARANTEED_PENDING` counter and no `MAX_GUARANTEED_TOTAL`. |
 | Withdrawal reassignment | Bridge | **Absent.** There is no `ReassignWithdrawalV1`. |
 | Proportional slashing | Bridge | **Absent.** No `MIN_SLASH` and no `SLASH_BP`. |
-| Fee caps | Bridge | **Absent.** No `MAX_FEE_BP`, and no per-user `max_fee_bp`. |
+| Fee caps | Bridge | **Absent (field only).** No `MAX_FEE_BP` constant or enforcement. `WithdrawParams` does carry an optional per-user `max_fee_bp: Option<u64>` field (serialized by the client/SDK), but no entrypoint reads or enforces it. |
 | Merkle proof enforcement | Bridge ZK | **Absent.** No `SparseMerklePath` type and no `sparse_merkle_root` constraint. |
 
 The six absent protections are tracked by no register row. The bridge is deferred;

@@ -69,21 +69,22 @@ relay-only mode" and devotes all compute to validation and relay.
 ### Steady State
 
 - **Block relay**: Incoming blocks are validated (PoW, proof-of-token-balance,
-  WASM). Valid blocks are accepted and relayed via structured fan-out gossip:
-  `k = ⌈log₂(N)⌉` randomly selected peers receive the block (see
-  [P2P Network](net/p2p-network.md#structured-gossip)). The `broadcast_block()`
-  function at `linear_broadcast.rs:287-350` implements this. The receive-side
-  relay at `:385` currently uses `p2p.broadcast()` (flood) — an acknowledged
-  limitation. Height-gap rejection handles duplicates gracefully.
+  WASM). Valid canonical blocks are accepted and relayed via structured fan-out
+  gossip: `k = ⌈log₂(N)⌉` randomly selected peers receive the block (see
+  [P2P Network](net/p2p-network.md#structured-gossip)). Both the miner and the
+  receive-side relay use `fan_out_block`; `p2p.broadcast()` is only the
+  ≤2-peer fallback inside it. Competing/uncle blocks are stored but not
+  amplified. Height-gap rejection handles duplicates gracefully.
 
 - **Transaction relay**: P2P-received transactions are added to the mempool and
   broadcast to all peers. JSON-RPC-submitted transactions (`tx.submit_linear`)
   are added to the mempool and broadcast identically.
 
 - **Mempool management**: The mempool maintains fee-ordered transaction
-  selection, nullifier deduplication, size-limit eviction, and sled persistence.
-  Since the observer does not mine, it never drains the mempool — it serves as
-  a pure transaction pool for mining nodes.
+  selection, nullifier deduplication, and size-limit eviction (in-memory; no
+  sled persistence is wired into dwowd). Since the observer does not mine, it
+  never drains the mempool — it serves as a pure transaction pool for mining
+  nodes.
 
 - **Continuous sync**: Every 30 seconds, re-polls peers for their tip height.
   If the observer falls behind (e.g., after a network partition), it pulls

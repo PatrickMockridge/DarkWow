@@ -16,12 +16,15 @@ DarkToshi Dice allows players to bet on random rolls with the following mechanic
 (`SettledPlayer` / `SettledHouse`). This diagram drew a single `SETTLED` until 2026-10-12.
 
 ```
-COMMITTED ──[RevealRoll]──> REVEALED ──[SettleBet]──┬─> SETTLED_PLAYER
-    │                                               └─> SETTLED_HOUSE
+COMMITTED ──[RevealRoll: roll < target]──> SETTLED_PLAYER
+    │
+    ├──[RevealRoll: roll >= target]──> REVEALED ──[SettleBet]──> SETTLED_HOUSE
     │
     └──[HouseClose: timeout]──> CANCELLED <──[HouseClose: from REVEALED]
 ```
 
+`RevealRollV1` writes `SettledPlayer` directly when `roll < target` and `Revealed` otherwise.
+`SettleBetV1` accepts only `Revealed` and settles that losing path as `SettledHouse`.
 `HouseCloseV1` accepts `Committed` **only once its timeout has passed** and `Revealed`
 unconditionally, and writes `Cancelled` in both cases.
 
@@ -48,8 +51,11 @@ unconditionally, and writes `Cancelled` in both cases.
 ## Roll Calculation
 
 ```
-roll = hash(block_hash, bet_id, secret_nonce) % 100
+roll = (poseidon_hash([pallas::Base::from(seed), bet_id, secret_nonce]).to_repr()[0]) % 100
 ```
+
+where `seed = dwow_entropy_contract::derive_seed(&entropy_blocks)` over the
+`confirmation_depth` blocks preceding the verifying block.
 
 - Player wins if `roll < target`
 - House wins if `roll >= target`
@@ -98,19 +104,19 @@ and ensure the correct bet amount is transferred.
 
 ### Randomness Source
 
-Uses full 32-byte tx hash for randomness via Poseidon hashing:
+`RevealRollV1` collects the `confirmation_depth` block hashes preceding the verifying block,
+derives a `u64` seed with `dwow_entropy_contract::derive_seed` (Blake3 over
+`height.to_le_bytes() || block_hash`, in order), and computes the roll with Poseidon:
+
 ```rust
-let a = u64::from_le_bytes(tx_hash[0..8]);
-let b = u64::from_le_bytes(tx_hash[8..16]);
-let c = u64::from_le_bytes(tx_hash[16..24]);
-let d = u64::from_le_bytes(tx_hash[24..32]);
-let block_hash = poseidon_hash([...]);
-let roll = poseidon_hash([block_hash, bet_id, secret_nonce]);
+let seed = dwow_entropy_contract::derive_seed(&entropy_blocks);
+let roll = calculate_roll_with_depth(pallas::Base::from(seed), bet_id, secret_nonce);
 ```
 
-**Security Note**: The current implementation uses `wasm::util::get_tx_hash()` which
-provides tx-level randomness. For higher-stakes applications, see [Provable Randomness](provable_randomness.md)
-for analysis of leveraging DarkWow's PoW mechanism (RandomX) directly.
+`wasm::util::get_tx_hash()` is not used; the legacy `calculate_roll` helper over a 32-byte
+`tx_hash` remains deprecated in the model. For higher-stakes applications, see
+[Provable Randomness](provable_randomness.md) for analysis of leveraging DarkWow's PoW
+mechanism (RandomX) directly.
 
 ### Adjustable Confirmation Depth
 
@@ -147,10 +153,11 @@ The dice contract demonstrates several randomness patterns:
 | Pattern | Current Use | Security Level |
 |---------|-------------|----------------|
 | Commit-Reveal | Secret nonce committed at bet time | High |
-| Block Hash | tx_hash at block inclusion | Medium |
+| Block Hash | `confirmation_depth` preceding block hashes via `derive_seed` | High |
 | Poseidon Hash | Combine multiple sources | High |
 
-**Weakness**: Current implementation relies on tx_hash which could be influenced by transaction ordering. For production gambling use, leverage PoW block hash directly.
+The roll uses only the `confirmation_depth` blocks preceding the verifying block, so security
+scales with depth as above; there is no transaction-hash input.
 
 See [Provable Randomness](provable_randomness.md) for full analysis including:
 - Leveraging DarkWow's RandomX PoW for randomness
@@ -163,7 +170,7 @@ See [Provable Randomness](provable_randomness.md) for full analysis including:
 This contract establishes useful primitives for other games:
 
 - Commit-reveal schemes via Poseidon hash
-- Block hash randomness via `get_tx_hash()`
+- Block hash randomness via `get_block_hash()` and `dwow_entropy_contract::derive_seed`
 - Conditional value transfer (win/lose outcomes)
 - Time-locked state transitions
 - House edge economics

@@ -761,8 +761,12 @@ Camenisch–Lysyanskaya's signature schemes with efficient protocols for the cre
 **What is formalized, and what is not.** `proofs/lean/src/DarkFi/Capability/Inversion.lean`
 proves `capabilityType_of_circuitDerivable`, which takes the existence of a derivable circuit
 as an explicit *hypothesis* (`CircuitDerivable`). It does not prove the ZK half: the Halo2
-constraint system is not modelled, and `Axioms.NoFreeInstances` names that obligation without
-asserting it. The Lean theorem that *is* unconditional,
+constraint system is not modelled, and the obligation formerly named `Axioms.NoFreeInstances`
+(deleted) is now the `noFreeInstances : DisclosureRule held stmts` field of `CircuitDerivable`,
+a computation over transcribed statement lists; `CircuitIndex.lean` supplies an inhabitant for
+each of the twelve pairs (recording two circuitless pairs). `DisclosureRule` is weaker than the
+strict `NoFreeInstance` by admitting the checker's `redundant` exposures, but it is not a Halo2
+model and does not model `declared-free` exposures (none of the twelve pairs has one). The Lean theorem that *is* unconditional,
 `authorizationInversion_TypeLevel`, is a different statement — `Nonempty (CapabilityType r s)`
 iff the resource's barbs are covered by some composition of primitives. That is a claim about
 barb coverage, not about proof systems, and the two should not be conflated.
@@ -933,7 +937,7 @@ if their barbs differ.
 | `Commitment` | `pallas::Base` | `↓commit` | Public | `from_attributes(pk, value, asset_id, spend_hook, user_data, blind)` |
 | `ContractId` | `pallas::Base` | `↓dispatch` | Public | `derive(deploy_key)` or well-known constant |
 | `AssetId` | `pallas::Base` | `↓denominate` | Public | `derive(auth_parent, user_data, blind)` or well-known constant |
-| `FuncId` | `pallas::Base` | `↓gate` | Public | `from(contract_id, func_code)` |
+| `FuncId` | `pallas::Base` | `↓gate` | Public | `FuncRef { contract_id, func_code }.to_func_id()` |
 | `MerkleNode` | `pallas::Base` | `↓prove-inclusion` | Public | Tree insertion |
 | `BlockHeight` | `u64` | `↓chain-position` | Public | `new(u64)`; `0` = pre-genesis sentinel, `1` = genesis. `from_le_bytes([u8; 8])` at persistence boundaries only. |
 | `BlockVersion` | `u8` | `↓gate-version` | Public | `new(u8)`; `CURRENT = BlockVersion(1)`. Controls soft-fork signaling at the wire protocol level. Included in hash preimages to bind block identity to the protocol version. |
@@ -1698,11 +1702,15 @@ that broke the Docker wallet receive path.
 **Interior, not a boundary obligation.** Unlike the four §10.5 obligations (re-lift / ban / rate /
 budget — runtime, because the sender is a remote process the local compiler cannot see), frame
 alignment is the local receive loop's own discipline: it depends only on the local read of the stream,
-so it is provable in the calculus of constructions and enforceable at compile time. The Lean proof is
-`DarkFi.Net.Framing` (`proofs/lean/src/DarkFi/Net/Framing.lean`): `dispatchOrDrain_total` (every frame
-is dispatched or drained) and `recvLoop_frame_aligned` (the loop consumes one whole frame per step).
-The Rust receive loop SHALL therefore be a total `dispatch ⊕ drain` fold — a `read_frame` that returns
-either a dispatched message or a drained frame, so a caller cannot hold a half-read stream.
+so it is the kind of property provable in the calculus of constructions and enforceable at compile time.
+The Lean module `DarkFi.Net.Framing` (`proofs/lean/src/DarkFi/Net/Framing.lean`) proves two algebraic
+facts over an abstract `Frame { cmd : String, payload : List Byte }` and an arbitrary
+`dispatch : Frame → Option α`: `dispatchOrDrain_total` (`dispatchOrDrain dispatch f := dispatch f` is
+some-or-none) and `recvLoop_frame_aligned` (`recvLoop` equals `filterMap` of `dispatchOrDrain`). It
+does not model the byte stream, `msg_len`/`magic` parsing, `read_frame`, or the Rust receive loop;
+correspondence of the Rust loop to this model remains an obligation. The Rust receive loop SHALL be a
+total `dispatch ⊕ drain` fold — a `read_frame` that returns either a dispatched message or a drained
+frame, so a caller cannot hold a half-read stream.
 
 ## 11. Verified Properties
 
@@ -1731,15 +1739,16 @@ pareto-efficiency — no accidental unification is possible.
 
 **Status:** PROVED. `proofs/lean/src/DarkFi/Capability/Distinction.lean`
 
-All **13** pairs in §8.4 are proved distinct (`native_decide`). The conjunction
-`allUnifiablePairsProved` bundles them for single-reference verification:
+All **10** pairs that the Lean model proves are proved distinct (`decide`). The conjunction
+`allUnifiablePairsProved` bundles the ten:
 Nullifier ≠ [u8; 32], Commitment ≠ [u8; 32], SecretKey ≠ [u8; 32], ContractId ≠
 [u8; 32], PublicKey ≠ pallas::Point, SecretKey ≠ pallas::Base, FuncId ≠
 pallas::Base, AssetId ≠ pallas::Base, Nullifier ≠ IntentNullifier,
-OwnedSecretKey ≠ SecretKey, and the three `MassBalance*CallData` pairs against `Vec<u8>`.
+OwnedSecretKey ≠ SecretKey. §8.4's table lists thirteen pairs; the three
+`MassBalance*CallData` pairs against `Vec<u8>` are not modelled or proved in Lean.
 
-This paragraph said "All 10 pairs" and listed ten, while §8.4's table has thirteen — the three
-`MassBalance` rows were added to the table and not to this list (`F-341`). The status line's
+This paragraph previously claimed all thirteen pairs were proved (`F-341`); the three
+`MassBalance` rows are in §8.4's table but have no Lean declarations. The status line's
 citation is correct: `allUnifiablePairsProved` is in `Capability/Distinction.lean:136`.
 
 ### 11.3 Barb Preservation Under Composition
@@ -1762,14 +1771,17 @@ construction (both directions).
 
 The ZK soundness bridge is `capabilityType_of_circuitDerivable (r s)
 (h : CircuitDerivable r s) : Nonempty (CapabilityType r s)` — the circuit's
-existence is a **hypothesis**, so the theorem is silent until something supplies
-it. It was previously the axiom `circuitSoundnessBridge`, whose antecedent was
+existence is a **hypothesis**; `CircuitIndex.lean` now supplies an inhabitant of
+`CircuitDerivable` for each of the twelve pairs this layer instantiates (and records
+two pairs with no circuit), under the weaker `DisclosureRule` over transcribed statements,
+so the theorem is available at those pairs but Halo2 semantics remain unmodelled.
+It was previously the axiom `circuitSoundnessBridge`, whose antecedent was
 vacuous and which therefore asserted that *every* capability type is inhabited;
 that is deleted. The converse direction does not hold: anonymous credentials,
 blind signatures and MAC tokens are privacy-preserving authorization with no
 proof system.
 
-What does hold over the circuits is separate and mechanical. There are **180**
+What does hold over the circuits is separate and mechanical. There are **177**
 `.zk` sources (not the 120 this section used to claim), and
 `script/circuit_instance_derivation.py` classifies every `constrain_instance`
 in them as derived, bound, redundant, or declared with a host-side mechanism —
@@ -1784,14 +1796,22 @@ the *carrier* half. The provenance half is open, and the Lean says so where the
 theorem is stated: `Capability/Inversion.lean` records that the lemma "establishes
 that the barb is exhibited by a declared primitive; it does not establish that the
 primitive's circuit constrains the result. That is `Axioms.NoFreeInstances`'s
-territory (`OBL-T7`), and it is not discharged." *Corrected 2026-10-11 (`F-321`):
-this read "This closes HAZOP Pattern 4", which the theorem it names does not do —
-and the pattern is named for the half that is left.*
+territory (`OBL-T7`), and it is not discharged." That declaration is stale:
+`Axioms.NoFreeInstances` is deleted, and the live premise is
+`CircuitDerivable.noFreeInstances` (`DisclosureRule` over the transcribed statement
+list, supplied by `CircuitIndex.lean` for twelve pairs); Halo2 constraint-system
+semantics are still not modelled and the provenance half remains not discharged.
+(The Lean comment itself still uses the deleted name and should be updated.)
+*Corrected 2026-10-11 (`F-321`): this read "This closes HAZOP Pattern 4", which
+the theorem it names does not do — and the pattern is named for the half that is
+left.*
 
-`verifierLearnsOnlyRequiredBarbs` (`Capability/Inversion.lean:330`): The verifier
-learns NO barbs beyond those explicitly declared as required. This is the
-privacy property of the Authorization Inversion — the ZK proof reveals only
-the predicate result, not the witness.
+`verifierLearnsOnlyRequiredBarbs` (`Capability/Inversion.lean:330`): For a
+`VerifierObservation r` (whose `observedBarbs` is by construction a subset of
+`r.requiredBarbs`), the observed barb set is a subset of `compose ct.primitives`.
+The Lean file states this is barb-set inclusion and not a claim that the verifier
+learns nothing else; it does not model what a verifier sees and does not establish
+privacy or that no witness is revealed.
 
 ### 11.5 Wallet Type Construction Soundness and Completeness
 
@@ -1813,13 +1833,16 @@ TypedCapability every time (deterministic pure function).
 determinism it was cited for is the `walletConstruct_deterministic` entry above, which is a real
 theorem about the construction's output; calling the `def` twice needs no second theorem.
 
-`walletConstruct_rejects_emptyPrimitives`: An empty primitive list always
-returns `none` — soundness gate closed when no primitives are provided.
+`walletConstruct_rejects_emptyPrimitives`: An empty primitive list returns `none` when
+the resource requires non-empty barbs (`h_req : r.requiredBarbs ≠ ∅`); if
+`r.requiredBarbs = ∅`, `walletConstruct [] r s` succeeds.
 
-Four concrete constructibility proofs verify that native token transfer,
+Four concrete constructibility proofs in `Wallet.lean` verify that native token transfer,
 DAO vote, tender bid, and coinbase claim capability types are constructible
-from their respective primitive lists (`nativeTokenTransferExists`,
-`daoVoteExists`, `tenderBidExists`, `coinbaseClaim_constructible`).
+from their respective primitive lists (`nativeTokenTransfer_constructible`,
+`daoVote_constructible`, `tenderBid_constructible`,
+`coinbaseClaim_constructible`). `Inversion.lean` separately proves existence of the first
+three as `nativeTokenTransferExists`, `daoVoteExists`, `tenderBidExists`.
 
 ### 11.6 Full ZK Proof System Model
 
@@ -1838,27 +1861,21 @@ the Halo2 model to prove *about it*, only a hypothesis for it to supply.
 
 **Status:** PROVED. `proofs/lean/src/DarkFi/Net/Framing.lean`
 
-`dispatchOrDrain_total`: every inbound frame has a defined outcome — it is
-either dispatched (a registered dispatcher decodes its payload) or drained (no
-dispatcher; the payload is discarded). There is no third, half-consumed state.
+`dispatchOrDrain_total`: for an abstract `Frame` and arbitrary `dispatch : Frame → Option α`, `(∃ x, dispatchOrDrain dispatch f = some x) ∨ dispatchOrDrain dispatch f = none`, where `dispatchOrDrain dispatch f := dispatch f`.
 
-`recvLoop_frame_aligned`: the receive loop consumes exactly one whole frame per
-step, so its output is the `filterMap` of `dispatchOrDrain` over the frame
-stream — no interleaving, reordering, or partial consumption. This is the
-compile-time guarantee that the local receive loop never leaves `msg_len ‖
-payload` unread, which is the defect that caused the `Magic bytes mismatch`
-desync (§10.5.2).
+`recvLoop_frame_aligned`: by induction on the `List Frame`, `recvLoop dispatch frames = frames.filterMap (fun f => dispatchOrDrain dispatch f)`. This proves an algebraic fold identity over already-formed abstract frames; it has no byte stream, `msg_len`/`magic` parsing, `read_frame`, or correspondence to `src/net/channel.rs`, and does not by itself prove the Rust receive loop never leaves `msg_len ‖ payload` unread. The Rust correspondence remains an obligation.
 
 ### 11.8 Receive Decrypt Soundness + Fee-Window Boundary
 
-**Status:** PROVED. `proofs/lean/src/DarkFi/Net/Receive.lean`,
+**Status:** PROVED conditionally (budget 1). `proofs/lean/src/DarkFi/Net/Receive.lean`,
 `proofs/lean/src/DarkFi/Fee/Window.lean`
 
-`decrypt_sound` (`↓discover`, wallet.md §2.1): a note decrypts to a capability
-only when the trial key is the note's recipient key — a wrong-key wallet
-discovers nothing. This is the invariant the transfer receive path preserves;
-the Docker transfer-receive divergence must therefore be a key/address or
-sync-ordering defect, not a decrypt-logic defect.
+`decrypt_sound` (`↓discover`, wallet.md §2.1) proves only: given
+`h_sealed : aead_open n.ciphertext n.recipient = some n.payload`, if `decrypt k n`
+returns a capability then `k = n.recipient`. It rests on the assumption
+`Axioms.aead_key_committing`; `aead_open` is opaque, and no bytes, KDF, nonce, or
+plaintext decoding is modelled. `decrypt_wrong_key_none` is the corollary; the
+statement does not by itself establish the deployed receive path's soundness.
 
 `pre_boundary_no_emission` (`Fee/Window.lean:27`, fee-spec.md §12): a node
 at height < `WINDOW` has not yet emitted a fee-window boundary log. That

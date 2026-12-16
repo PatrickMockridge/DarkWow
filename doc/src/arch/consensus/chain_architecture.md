@@ -61,8 +61,9 @@ CChainState {
     block_anchor_tree: Arc<Mutex<MerkleTree>>, // depth-32 anchor tree (Orchard standard)
     competing_blocks: Mutex<BTreeMap>, // height → Vec<Block> (uncle candidates)
     competing_seen: Mutex<HashSet>,   // blake3 dedup hashes
-    connect_lock: Mutex<()>,        // serializes block insertion
-    reorg_lock: Mutex<()>,          // serializes disconnect + reconnect
+    connect_lock: Mutex<()>,        // serializes connect_block entry
+    apply_lock: Mutex<()>,          // outermost: held across WASM execution + commit and across whole reorgs (OBL-C269)
+    reorg_lock: Mutex<()>,          // serializes disconnect + reconnect; lock order apply_lock -> reorg_lock -> connect_lock
     tip_hash: Mutex<Option<(BlockHeight, blake3::Hash)>>, // cached tip hash (GetTip)
     genesis_hash: OnceLock<blake3::Hash>, // cached genesis hash
 }
@@ -191,43 +192,46 @@ run it to understand the block production flow without Docker:
 python3 contrib/model/dockernet_model.py
 ```
 
-The model maps every Rust function 1-to-1:
+The model mirrors core Rust functions under these model names:
 - `PoWConsensus.get_next_work_required()` / `adjust_target()`
-- `check_block_header()` — two-stage PoW
-- `Miner.mine()` — nonce iteration
-- `CChainState.connect_block()` — validation + commit
-- `sync_loop()` — peer tip query + block fetch
+- module-level `check_block_header()` — two-stage PoW
+- `mine_block()` / `MiningNode.mine_one_block()` — nonce iteration
+- `ChainState.connect_block()` — validation + commit
+- `MiningNode.start_sync_task()` / `_fetch_and_apply_blocks()` — peer tip query + block fetch
 
 ### Merge Mining Model
 
-A separate model at `contrib/model/merge_mining_model.py` extends the native
-model with Monero merge mining. It models the full merge dockernet:
-4 containers — monerod + 3 mining nodes (2 merge-mining, 1 native).
+`contrib/model/merge_mining_model.py` is a standalone executable specification
+of Monero merge-mining primitives (`PowSource`, `MoneroPowData`, merge-mining
+tag, merkle proof, presence-check DLEq stub, `check_uncle_extension`,
+deterministic block hash). It is a 7-check unit model; it does not import or
+extend `dockernet_model.py` and models no containers, nodes, p2pool/xmrig
+sidecars, ZMQ, or `mm_rpc`.
 
 ```bash
 python3 contrib/model/merge_mining_model.py
 ```
 
-The merge model traces:
-- `MoneroNode` — monerod solo miner at fixed difficulty, ZMQ publish
-- `P2PoolSidecar` — p2pool integrated into the node container (no standalone container), stratum jobs, mm_rpc submit
-- `XmrigSidecar` — xmrig integrated into the node container, share mining against p2pool stratum
-- `MergeMiningNode` — self-contained container (dwowd + p2pool + xmrig)
+For actual testnet topology, the compose/pipeline defines:
+
+- Native: observer + node0 (genesis, then miner) + node1 (miner)
+- Merge: observer + node0/node1 (merge-mining) + node2 (native mining) + monerod
 
 ## Dockernet Profiles
 
 ### Native (`--mode native`)
 
-3 containers: lilith (seed) + 2 mining fullnodes. Both nodes mine internally
-via the built-in Rust miner task (no bash loop, no external xmrig). The
-built-in miner reads the mining address from the persisted file and loops
-indefinitely: mine → apply → broadcast → rate-limit.
+Default: 3 containers — observer + node0 (genesis, then mines) + node1 (miner).
+Mining nodes mine internally via the built-in Rust miner task (no bash loop, no
+external xmrig). The built-in miner reads the mining address from the persisted
+file and loops indefinitely: mine → apply → broadcast → rate-limit.
 
 ### Merge (`--mode merge`)
 
-5 containers: lilith + monerod + 3 fullnodes. Two of the fullnodes are
-merge-mining (dwowd + p2pool sidecar + xmrig sidecar), one is native-mining
-(built-in Rust miner). The monerod mines Monero blocks at fixed difficulty.
+5 containers: observer + monerod + 3 fullnodes. Two of the fullnodes (node0 and
+node1) are merge-mining (dwowd + p2pool sidecar + xmrig sidecar), one (node2) is
+native-mining (built-in Rust miner). The monerod mines Monero blocks at fixed
+difficulty.
 
 Each merge-mining node is self-contained — p2pool and xmrig run as sidecar
 processes inside the node container. No standalone p2pool or xmrig containers.

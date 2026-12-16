@@ -122,9 +122,7 @@ contract that controls a specific token type via its mint secret:
 - **No mandatory redemption.** RedeemV1 exists and works, but PN does not
   require any token type to implement a redemption path. The issuer contract
   decides if and how redemption works.
-- **No on-chain supply tracking.** There is no per-token `total_supply`
-  counter. Outstanding circulation must be computed off-chain or maintained
-  in the issuer contract's own database.
+- **On-chain commitment count only.** PN tracks a per-token commitment count under `total_supply || asset_id` in the `info` tree (initialized to 1 by `RegisterType` and incremented by `Issue`; not decremented by burns or redeems). It does not track value supply; outstanding value must still be computed off-chain or by the issuer.
 
 Caveat emptor means: understand where PN's responsibility ends and the issuer
 contract's begins. PN gives you the primitives. The guarantees — collateral,
@@ -295,7 +293,7 @@ proves `value == 0` two ways, and both keep `value` private:
 
 ```
 # src/contract/promissory_note/proof/redeem.zk
-constrain_instance(value);          # value is a public input — the entrypoint checks it is 0
+constrain_instance(value);          # value is a public input; metadata publishes 0, redeem_v1 does not check it, and the circuit separately constrains witness value == 0
 
 ZERO = witness_base(0);             # and the circuit enforces value == 0 internally,
 constrain_equal_base(value, ZERO);  # against a *witness* zero, so nothing is revealed
@@ -337,7 +335,7 @@ struct IssueParamsV1 {
     value_commit: pallas::Point,     // Pedersen value commitment
     asset_id: pallas::Base,          // Token being minted
     token_registry_root: MerkleNode, // Proves token exists in registry
-    mint_public: pallas::Base,       // H(mint_secret) — backing proof
+    issue_public: pallas::Base,      // H(mint_secret) — backing proof (circuit public input is named `mint_public`)
     spend_hook: pallas::Base,        // Contract ID for cross-contract callback
 }
 ```
@@ -345,7 +343,7 @@ struct IssueParamsV1 {
 **Entrypoint checks:**
 - Commitment is unique
 - Token is registered (`asset_id` exists in token registry)
-- `mint_public == stored token_auth_parent` (backing capability match)
+- `issue_public == stored token_auth_parent` (backing capability match; circuit public input is named `mint_public`)
 - `token_registry_root` matches current on-chain registry root
 
 ### RevokeV1 (`0x03`)
@@ -374,7 +372,7 @@ struct Input {
 
 **Entrypoint checks:**
 - Merkle root exists in commitment roots tree
-- Nullifier not already spent (SMT lookup)
+- Nullifier not already spent (flat nullifier-marker check)
 
 ### TransferV1 (`0x04`)
 
@@ -471,7 +469,7 @@ For OtcSwapV1, the token_commit pairing is:
 ### Commitment
 
 ```
-Commitment = poseidon_hash(owner_pub, value, asset_id, spend_hook, user_data, blind)
+Commitment = poseidon_hash(DOMAIN_COMMITMENT=4, owner_pub, value, asset_id, spend_hook, user_data, commitment_blind)
 ```
 
 Where `owner_pub = poseidon_hash(DOMAIN_SIGNATURE_SECRET, secret)` — a
@@ -496,17 +494,17 @@ plaintext values.
 ### Nullifier
 
 ```
-nullifier = poseidon_hash(secret, commitment)
+nullifier = poseidon_hash(DOMAIN_NULLIFIER=1, spend_secret, commitment)
 ```
 
 Publishing the nullifier proves the spender knows the spend secret without
 revealing which commitment was spent. The entrypoint checks the nullifier hasn't
-been seen before (SMT-backed nullifier set).
+been seen before (flat nullifier-marker tree via `db_contains_key`/`db_mark_spent`; no SMT).
 
 ### Token ID
 
 ```
-asset_id = poseidon_hash(token_auth_parent, token_user_data, token_blind)
+asset_id = poseidon_hash(DOMAIN_TOK_COMMIT=2, token_auth_parent, token_user_data, token_blind)
 ```
 
 `token_auth_parent = poseidon_hash(mint_secret)` is the backing capability
@@ -575,8 +573,7 @@ input vector no verifier will accept.
  tx_binding, tx_nonce]
 ```
 
-`value` is exposed as a public input and the entrypoint verifies independently that it is zero.
-The circuit also enforces `value == 0` internally, against a witness zero, so the verifier learns
+`value` is exposed as a public input; the metadata publishes 0, `redeem_v1` does not check it, and the circuit also enforces `value == 0` internally, against a witness zero, so the verifier learns
 that value IS zero without learning what value was tested.
 
 The receipt commitment's `spend_hook` is exposed as a public input, enabling
@@ -787,11 +784,7 @@ standalone `revoke.rs` is the reference, and `transfer.rs`/`redeem.rs` follow it
 
 ### `tx_binding` / `tx_nonce` / `tx_commitment`
 
-Every PN circuit constrains `tx_binding = H(DOMAIN_TX_BINDING=3, tx_commitment, tx_nonce)` as a
-public input, plus `tx_nonce`. The prover SHALL derive `tx_binding` from the **actual**
-`tx_commitment`/`tx_nonce` (not hardcode `0`), and SHALL write the **same** `tx_binding`/`tx_nonce`
-into `*ParamsV1` so `get_metadata` returns the values the proof committed to. All inputs/outputs in
-one transaction share one `(tx_commitment, tx_nonce)` pair.
+Every PN circuit constrains `tx_binding = H(DOMAIN_TX_BINDING=3, tx_commitment, tx_nonce)` as a public input, plus `tx_nonce`. The prover SHALL derive `tx_binding` from the actual `tx_commitment`/`tx_nonce` (not hardcode `0`). No `*ParamsV1` carries a `tx_binding` field (it was removed in `OBL-C198`); each carries only `tx_nonce`, and `get_metadata` derives `tx_binding` from the host transaction commitment and that nonce, so the published vector still commits to the proof's values. All inputs/outputs in one transaction share one `(tx_commitment, tx_nonce)` pair.
 
 ### Parent-side validation pairing
 
@@ -873,7 +866,7 @@ enabling cross-contract verification.
 
 ```
 PROMISSORY_NOTE_CONTRACT_COMMITMENT_SET_TREE        - commitment → () (existence set)
-PROMISSORY_NOTE_CONTRACT_NULLIFIERS_TREE            - nullifier → spent (SMT-backed)
+PROMISSORY_NOTE_CONTRACT_NULLIFIERS_TREE            - nullifier → spent (flat nullifier-marker tree; no SMT)
 PROMISSORY_NOTE_CONTRACT_MERKLE_TREE                - Merkle tree of all commitments
 PROMISSORY_NOTE_CONTRACT_INFO_TREE                  - contract metadata
 PROMISSORY_NOTE_CONTRACT_COMMITMENT_ROOTS_TREE      - historical Merkle roots

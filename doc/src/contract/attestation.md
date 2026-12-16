@@ -195,7 +195,7 @@ Employer attests to a deliverable hash, worker claims completion. Labor Market s
 `VerifyClaimV1 (0x04)` is the primary function called by other contracts as a child call. It provides on-chain attestation verification without requiring the calling contract to understand the attestation's internal state:
 
 - **Labor Market**: `SubmitDeliverableV1 (0x02)` and `SubmitGitDeliverableV1 (0x03)` both require a child call to `VerifyClaimV1 (0x04)`. The calling contract validates `child_call.data[0] != 0x04`.
-- **DAO-Escrow**: `ResolveDisputeV1 (0x0c)` includes multiple `VerifyClaimV1` child calls for oracle attestation validation.
+No DAO-Escrow caller exists: selector `0x0c` (`ResolveDisputeV1`) is retired and absent from `DaoEscrowFunction`, and `dao_escrow` makes no `VerifyClaimV1` child call.
 
 **What the parent's check is worth depends on this contract failing closed.**
 No consumer in this tree reads a child call's return data, so a parent can

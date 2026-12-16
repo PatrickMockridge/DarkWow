@@ -15,9 +15,13 @@ Baccarat is particularly well-suited for blockchain gambling because:
 
 ```
 COMMITTED ──[DrawCards]──> CARDS_DRAWN ──[SettleBet]──> SETTLED
-     │                                                    │
-     └──[HouseClose after timeout]──> CANCELLED <─────────┘
+     │                          │
+     └──[HouseClose]────────────┴──> CANCELLED
 ```
+
+`HouseCloseV1` accepts `Committed` only once `settle_block` (`created_at + confirmation_depth`)
+has been reached, and accepts `CardsDrawn` unconditionally; it sets `Cancelled` in both cases.
+`DEFAULT_BET_TIMEOUT` is not consulted.
 
 ## Contract Functions
 
@@ -27,7 +31,7 @@ COMMITTED ──[DrawCards]──> CARDS_DRAWN ──[SettleBet]──> SETTLED
 | CommitBetV1 | 0x01 | Player commits to a bet (Player/Banker/Tie) |
 | DrawCardsV1 | 0x02 | Reveal cards using PoW block hash entropy |
 | SettleBetV1 | 0x03 | Settle and claim payout |
-| HouseCloseV1 | 0x04 | House closes stale bets after timeout |
+| HouseCloseV1 | 0x04 | House closes a Committed bet after `settle_block` or a CardsDrawn bet |
 
 ## Baccarat Rules
 
@@ -37,6 +41,9 @@ COMMITTED ──[DrawCards]──> CARDS_DRAWN ──[SettleBet]──> SETTLED
 - 10, J, Q, K = 0
 - A = 1
 - Hand value = sum of cards % 10 (displayed as 0-9)
+
+> **Implementation status:** `Card::baccarat_value` returns 0 for rank 12 (Ace), so hand
+> evaluation does not implement the `A = 1` rule; Ace currently counts as 0.
 
 ### Drawing Rules (Fixed—No Discretion)
 
@@ -87,28 +94,14 @@ circuit nor the code (`house_edge` is basis points, so 10000 and 1000 are the di
 
 Cards are derived using cumulative PoW entropy from K consecutive block hashes (where K = confirmation_depth):
 
-```rust
-entropy = bet_id
-for (i, block_hash) in recent_blocks.iter().enumerate() {
-    // Convert 32-byte block hash to 4 x u64
-    let a = u64::from_le_bytes(block_hash[0..8]);
-    let b = u64::from_le_bytes(block_hash[8..16]);
-    let c = u64::from_le_bytes(block_hash[16..24]);
-    let d = u64::from_le_bytes(block_hash[24..32]);
-
-    // Poseidon hash of the block entropy
-    block_entropy = poseidon_hash([Base::from(a), Base::from(b), Base::from(c), Base::from(d)]);
-
-    // Cumulative entropy with index
-    entropy = poseidon_hash([entropy, block_entropy, Base::from(i)]);
-}
-
-// Derive 4 cards from final entropy
-player_card1 = Card(entropy[0:8] % 52)
-player_card2 = Card(entropy[8:16] % 52)
-banker_card1 = Card(entropy[16:24] % 52)
-banker_card2 = Card(entropy[24:32] % 52)
-```
+1. `DrawCardsV1` collects the `confirmation_depth` block hashes preceding the verifying block
+   (`height = current - 1`, `current - 2`, ...) and derives a `u64` seed with
+   `dwow_entropy_contract::derive_seed` (Blake3 over `height.to_le_bytes() || block_hash`, in order).
+2. `deal_cards_from_seed(seed, bet_id)` computes `poseidon_hash([seed, bet_id])` and splits the
+   32-byte result into four little-endian `u64` chunks (`seed1`..`seed4`).
+3. Each card is created as `Card::new(seed_n as u8)` — the low byte modulo 52. The first four cards
+   use `seed1`..`seed4`; the third-card seeds are `seed5 = seed1 * 31 + seed2` and
+   `seed6 = seed3 * 17 + seed4` in wrapping 64-bit arithmetic, converted the same way.
 
 ## Promissory Note Lifecycle Integration
 
@@ -134,8 +127,9 @@ transfers; the stablecoin's mint/redeem arms are currently refused
 
 Baccarat acts as a temporary custodian: bets are locked at commit time and released
 at settlement. The house must maintain sufficient balance in `BACCARAT_CONTRACT_HOUSE_TREE`
-to cover winning payouts. House capital is tracked via the `b"balance"` key and updated
-on SettleBetV1 and HouseCloseV1.
+to cover winning payouts. **Current status:** the house tree is initialized, but no house
+balance is read, checked, or updated; `SettleBetV1` and `HouseCloseV1` update only the `Bet`
+record (and `HouseCloseV1` records its close nullifier).
 
 ### Cross-Contract Validation
 
@@ -190,7 +184,9 @@ Baccarat demonstrates cumulative PoW entropy for randomness:
 
 The cumulative approach (using K consecutive blocks) is more resistant to manipulation than single-block hashes because an attacker would need to control the mining of K consecutive blocks.
 
-**Key advantage over DarkToshi Dice**: Baccarat uses block hash entropy directly (not tx hash), leveraging PoW more directly. The `get_block_hash()` function provides access to canonical block hashes that miners have already committed to via RandomX.
+**Block hash entropy**: Baccarat uses cumulative block-hash entropy over the preceding
+`confirmation_depth` blocks (as does DarkToshi Dice); `get_block_hash()` provides access to
+canonical block hashes that miners have already committed to via RandomX.
 
 See [Provable Randomness](provable_randomness.md) for full analysis including:
 - Leveraging DarkWow's RandomX PoW for randomness
@@ -204,7 +200,7 @@ See [Provable Randomness](provable_randomness.md) for full analysis including:
 |--------|----------------|----------|
 | Outcomes | 2 (win/lose) | 3 (Player/Banker/Tie) |
 | Player decisions | Target selection | None |
-| Randomness | Single tx hash | Cumulative K blocks |
+| Randomness | Cumulative K blocks (`derive_seed`) | Cumulative K blocks (`derive_seed`) |
 | Complexity | Simple | Moderate |
 | Popularity | Moderate | Very high (casino staple) |
 | House edge | 2% (configurable) | 1.06-14.36% (varies by bet) |

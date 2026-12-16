@@ -12,7 +12,7 @@ architectural commitments:
 
 1. **No DAO governance** — OCap (object capability) model instead of token-weighted voting
 2. **No premine** — every DRKW minted via PoW
-3. **Partially formalized** — the zkVM opcode and capability-type models are written in Lean 4 and several properties are proved there. Not all: the Orchard-class instance-derivation check is **not** a Lean theorem — `proofs/lean/src/DarkFi/Circuits/` contains no declarations, and the check is mechanized over the circuit *sources* by `script/circuit_instance_derivation.py` instead. A number of properties are **assumptions** listed in `proofs/lean/src/DarkFi/Axioms.lean`, and `lake build DarkFi` completes clean (verified 2026-09-22: no errors, no warnings). Read `arch/zk/opcodes.md` for the per-layer status rather than this summary.
+3. **Partially formalized** — the zkVM opcode and capability-type models are written in Lean 4 and several properties are proved there. Not all: the Orchard-class instance-derivation check still has a source-level gate, `script/circuit_instance_derivation.py`, but `proofs/lean/src/DarkFi/Circuits/` is no longer comment-only — `InstanceDerivation.lean` models the statement property (`NoFreeInstance`/`DisclosureRule`) and proves `soundness` over statement lists, `Token.lean`/`Bridge.lean` declare witness/public-input structures, and generated `Transcribed.lean` and `CircuitIndex.lean` supply kernel-checked verdicts and `CircuitDerivable` inhabitants for the twelve pairs (the old `Axioms.NoFreeInstances` was deleted). `Exchange.lean` and `All.lean` remain comment-only, and the Halo2 constraint system is still not modelled. A number of properties are **assumptions** listed in `proofs/lean/src/DarkFi/Axioms.lean`; the verification command from the repository root is `scripts/lean-build.sh build DarkFi Transcribed CircuitIndex` (a bare `lake build` compiles nothing and direct `lake` is not permitted). Read `arch/zk/opcodes.md` for the per-layer status rather than this summary.
 4. **No overlay/DAG consensus** — deterministic uncle-Merkle chain with linear blocks
 
 ## Genesis
@@ -112,7 +112,7 @@ Every deployable contract has both lightweight and heavyweight tests:
 
 - **Lightweight** (32 tests): deploy contract via Deployooor, verify manifest storage
 - **Heavyweight** (32 tests): deploy, build ZK proofs, execute through dwowd runtime
-- **Python model** (71 tests): wallet specification — parse_args, load_config, manifest lifecycle, trust resolution, WASM verification
+- **Python model** (97 tests in `run_all_tests`): wallet model — key/account management, AEAD scan, manifest lifecycle, trust resolution, WASM verification, transaction building, broadcast and fee handling
 
 See [Testing Overview](../dev/testing/overview.md) for the full taxonomy.
 

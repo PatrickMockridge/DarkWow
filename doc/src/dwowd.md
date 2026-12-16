@@ -3,18 +3,24 @@
 `dwowd` is the universal full-node daemon. It provides the canonical chain state
 initialization (`Dwowd::init_linear()`), block validation, WASM execution, P2P
 serving, and mining infrastructure. See [Wallet vs Daemon Architecture](arch/wallet-vs-daemon.md)
-for how the wallet differs — it is a static CLI tool with its own lightweight
-P2P client, not a daemonized server.
+for how the wallet differs — the wallet is a separate full node process with its own
+SQLite `wallet.db` (`chain_blocks`) and P2P sync. `dwow_wallet` is a one-shot CLI plus
+an optional daemon mode (persistent P2P sync, auto-scan, and a unix-socket JSON-RPC
+server); CLI commands route sled-backed work through that daemon when its socket exists.
+The daemon binds `/tmp/dww-darkwow-testnet.sock` for `Network::Testnet` (both devnet and
+testnet configurations), while `WalletRpcClient` looks for
+`/tmp/dww-{configured-network}.sock`.
 
 The daemon validates the blockchain, processes transactions, and provides
-JSON-RPC and stratum interfaces. What happens on top of the daemon is
-role-specific: mining nodes add PoW block production and stratum serving;
-wallet nodes add key management, block scanning, and transaction building.
+JSON-RPC and stratum interfaces. Mining nodes add PoW block production and
+stratum serving on top of the daemon; wallet nodes are a separate full-node
+wallet process that adds key management, block scanning, and transaction
+building.
 
-**Design rule**: Never duplicate `Dwowd::init_linear()`. The wallet does not
-have its own chain state initialization. CChainState belongs to the universal
-daemon. Both miner and wallet share the same daemon, the same sled database,
-and the same source of truth for blockchain data.
+**Design rule**: Never duplicate `Dwowd::init_linear()`. CChainState and its sled
+store belong to the daemon; the wallet is a separate full node with its own SQLite
+`wallet.db` (`chain_blocks`) that syncs over P2P independently. It neither opens
+`dwowd`'s sled database nor requires a running daemon.
 
 ## Architecture
 
@@ -23,17 +29,17 @@ and the same source of truth for blockchain data.
 ```
 DwowNode (top-level node state)
 ├── CChainState (sled-backed, height-indexed, pure coordinator)
-│   ├── store: Arc<LinearStore> (sled trees: blocks, txs, contracts, uncles)
+│   ├── store: Arc<LinearStore> (sled trees: blocks, transactions, contracts, uncles, consensus, commitment_set, nullifiers, supply_chain, block_targets, contract_risk, contracts_undo, uncles_by_height)
 │   ├── consensus: Mutex<PoWConsensus> (target adjustment, proof verification)
 │   ├── FinalityConfig (anchoring mode + Caribina)
-│   ├── coin_set / nullifier_set (double-mint / double-spend protection)
+│   ├── commitment_set / nullifier_set / spent_nullifiers (double-mint / double-spend protection)
 │   └── RandomX VM cache (keyed per-block)
 ├── TxBackend (per-transaction state access — overlay + store, never CChainState)
 ├── Mempool (fee-ordered multi-queue, crates/dwow-mempool)
 ├── DwowMinersRegistry (stratum server + mm_rpc server)
 ├── P2P handler (linear_sync + linear_broadcast)
 ├── RPC connection trackers (main + management)
-├── JSON-RPC subscribers (blocks, txs, proposals, dnet)
+├── JSON-RPC subscribers (blocks, dnet)
 ├── Built-in mining task + mempool maintenance task
 ├── Block template cache (current mining round)
 └── Stratum publisher (push job notifications)
@@ -58,8 +64,8 @@ Bitcoin Core's CChainState pattern and gETH's single-state design.
 | Block insertion | `apply_block()` (dead code) | `connect_block()` — single insertion path |
 
 The CChainState owns all chain data: sled trees, PoW consensus, VM caches,
-commitment/nullifier sets, and peer state. There are no wrappers, no duplicated
-caches, and no independent height counters.
+and commitment/nullifier sets; peer/host state lives in the P2P `Hosts`.
+There are no wrappers, no duplicated caches, and no independent height counters.
 
 ### State Atomicity
 
@@ -169,12 +175,12 @@ main()
  ├── Build P2P settings from config
  └── Dwowd::init_linear(network, sled_db, db_path, net_settings, ex, finality_config)
       ├── Create CChainState with sled DB, PoWConfig, and FinalityConfig
-      ├── Deploy 9 genesis contracts from embedded WASM (see Genesis Contracts)
+      ├── Create genesis block carrying 9 embedded deployment txs (only when create_genesis=true; see Genesis Contracts)
       ├── Mine genesis block at height 1 (target=u32::MAX, instant pass)
-      ├── Auto-generate mining keypair if none exists (persisted to disk)
+      ├── Resolve NODE_NAME section from --keys keys.toml via AccountManager::open; hard error if missing; never generate/cache
       ├── Initialize P2P handler (linear_sync + linear_broadcast protocols)
       ├── Initialize miners registry (stratum + mm_rpc listeners)
-      ├── Initialize JSON-RPC subscribers (blocks, txs, proposals, dnet)
+      ├── Initialize JSON-RPC subscribers (blocks, dnet)
       └── Return Dwowd with node + 6 StoppableTask handles
 
 main() continues:
@@ -226,10 +232,10 @@ All concurrent tasks spawned by `Dwowd::start()`:
 | **P2P listener** | Transport listener (inbound connections via TCP, TLS, Tor, Nym, QUIC, Unix) | Accept loop |
 | **P2P dialer** | Outbound connections to seed nodes | Dial loop |
 | **linear sync** | Block download from peers (GetBlocks/Blocks) | Periodic + on-connect |
-| **linear broadcast** | One-hop block relay to peers on new block | On-block-insert |
+| **linear broadcast** | BlockBroadcast relayed by every node accepting a canonical block via fan-out (k = max(2, ceil(log2 N)); flood only for ≤ 2 peers) | On-block-insert |
 | **consensus** | P2P block sync: queries peer tips, pulls blocks via GetBlocks, validates and applies them, reorgs to the heavier chain | 30 s periodic loop + on-connect |
 | **miner** | Built-in mining loop; starts only when `MINING_ENABLED=true`, waits for `SyncState::CaughtUp`, pauses when Behind, holds `mining_gate` from the CaughtUp re-check through block acceptance | Continuous loop |
-| **miner registry tick** | Periodic miner registration maintenance | Interval loop |
+| **mempool maintenance** | Evicts stale transactions (`evict_stale`) every 300 s; spawned by `Dwowd::start()` | 300 s loop |
 
 ### Key Architectural Point
 
@@ -278,7 +284,9 @@ Internal management interface. Methods: `ping`, `dnet.switch`, `dnet.subscribe_e
 
 ### Merge Mining RPC (mm_rpc)
 
-Default port: `tcp://127.0.0.1:31348`. Raw TCP JSON-RPC for p2pool integration.
+Disabled by default (its shipped config section is commented out). When enabled it uses
+`http+tcp://127.0.0.1:31348` for p2pool's HTTP JSON-RPC and requires `monerod_url` /
+`--monerod-rpc-url`.
 
 Methods: `merge_mining_get_chain_id`, `merge_mining_get_aux_block`,
 `merge_mining_submit_solution`.
@@ -298,9 +306,10 @@ Sync is triggered on peer connect and periodically. Max 20 blocks per response
 
 ### Linear Broadcast Protocol
 
-One-way block propagation. When a block is mined and inserted, it is broadcast
-to all connected peers via `BlockBroadcast` message. Receivers validate and
-insert. **No rebroadcast** — each block propagates exactly one hop from the miner.
+One-way block propagation. `BlockBroadcast` messages are forwarded by every node
+accepting a canonical block using structured fan-out (`k = max(2, ⌈log₂ N⌉)`),
+falling back to flood broadcast only when the node has ≤ 2 peers. Propagation is
+therefore multi-hop.
 
 ## Native Contracts
 
@@ -309,8 +318,11 @@ consensus-critical (Deployooor, NativeToken) and seven ecosystem infrastructure
 (PromissoryNote, Identity, Oracle, Attestation, Purse, Box, MultiSig). See
 [Genesis Contracts](arch/genesis.md) for the full list and ContractId derivation.
 
-All are embedded in the binary via `include_bytes!` and deployed during
-`init_linear()`.
+All are embedded in the binary via `include_bytes!` and carried as deployment
+transactions in the genesis block; the genesis-deployment consensus rule
+materializes them when that block executes — on the authority that creates it
+(`create_genesis=true`) and on every node that syncs genesis. No contract
+deployment happens at startup.
 
 ## Configuration
 
@@ -321,15 +333,8 @@ network = "darkwow-testnet"
 
 [network_config."darkwow-testnet"]
 database = "~/.local/share/dwow/dwowd/darkwow-testnet"
-threshold = 3
-recipient = "YOUR_WALLET_ADDRESS"
-
-[network_config."darkwow-testnet".pow]
-target_block_time = 120       # seconds between blocks
-initial_target = 268435455    # 0x0FFFFFFF (~16 hashes expected per block)
-min_target = 1                # hardest possible
-max_target = 4294967295       # u32::MAX, easiest possible
-min_block_interval = 10       # minimum seconds between blocks
+skip_sync = false
+create_genesis = false
 
 [network_config."darkwow-testnet".rpc]
 rpc_listen = "tcp://127.0.0.1:31345"
@@ -345,8 +350,15 @@ caribina_enabled = true
 localnet = false
 inbound = ["tcp+tls://0.0.0.0:31342"]
 seeds = ["tcp+tls://seed.darkwow.org:31340"]
-allowed_transports = ["tcp+tls"]
+active_profiles = ["tcp+tls"]
 outbound_connections = 8
+
+[network_config."darkwow-testnet".net.pow]
+target_block_time = 120       # seconds between blocks
+initial_target = 268435455    # 0x0FFFFFFF (~16 hashes expected per block)
+min_target = 1                # hardest possible
+max_target = 4294967295       # u32::MAX, easiest possible
+min_block_interval = 10       # minimum seconds between blocks
 ```
 
 ### CLI Flags
@@ -405,7 +417,7 @@ rewards by declaring the same secret as the mining node in the shared `keys.toml
 | `bin/dwowd/src/lib.rs` | DwowNode, Dwowd, init_linear, start, stop |
 | `bin/dwowd/src/block_acceptor.rs` | block_acceptor — accept_block(), single block acceptance path |
 | `src/linear/src/execution.rs` | TxBackend, BLOCK_GAS_LIMIT, execute_block() WASM execution |
-| `crates/dwow-mempool/src/lib.rs` | Mempool (fee-indexed multi-queue with sled persistence) |
+| `crates/dwow-mempool/src/lib.rs` | Mempool (three-tier high/medium/low FIFO queues; created in-memory by dwowd; persistent constructor exists but is unwired) |
 | `bin/dwowd/src/rpc/stratum.rs` | Stratum protocol (login, submit) |
 | `bin/dwowd/src/rpc/miner.rs` | Dev mining RPC (mine_linear) |
 | `bin/dwowd/src/registry/model.rs` | Block template generation, plaintext coinbase |
@@ -418,7 +430,7 @@ rewards by declaring the same secret as the mining node in the shared `keys.toml
 | `src/linear/src/consensus.rs` | PoWConsensus (target adjustment, proof check) |
 | `src/linear/src/finality.rs` | FinalityConfig, three modes |
 | `src/linear/src/chain_state.rs` | CChainState — single authoritative chain state |
-| `src/linear/src/store.rs` | LinearStore (sled trees: blocks, txs, contracts, uncles) — shared by CChainState |
+| `src/linear/src/store.rs` | LinearStore (sled trees: blocks, transactions, contracts, uncles, consensus, commitment_set, nullifiers, supply_chain, block_targets, contract_risk, contracts_undo, uncles_by_height) — shared by CChainState |
 | `src/sdk/src/blockchain.rs` | Emission schedule, expected_reward() |
 
 ## Related Documentation

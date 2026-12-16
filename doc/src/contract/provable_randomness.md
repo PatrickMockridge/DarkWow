@@ -111,14 +111,15 @@ pub fn calculate_roll(tx_hash_bytes: [u8; 32], bet_id: BetId, secret_nonce: pall
 }
 
 /// Production implementation with adjustable confirmation depth.
-/// Collects K consecutive block hashes for cumulative PoW entropy.
+/// The seed comes from `dwow_entropy_contract::derive_seed(&entropy_blocks)`;
+/// this function mixes it with `bet_id` and `secret_nonce`.
 pub fn calculate_roll_with_depth(
-    block_hashes: &[pallas::Base],
+    seed: pallas::Base,
     bet_id: BetId,
     secret_nonce: pallas::Base,
 ) -> u8 {
-    // Combines cumulative block hash entropy with bet_id + secret_nonce
-    // Secure: attacker must control K consecutive blocks to manipulate
+    // final_entropy = poseidon_hash([seed, bet_id, secret_nonce])
+    // roll = bytes[0] % ROLL_RANGE
 }
 ```
 
@@ -130,13 +131,14 @@ See [Entropy Module](entropy.md) for the composable randomness API.
 1. Commit Phase:
    - Player commits to bet (value, target, secret_nonce, blind)
    - Contract stores: bet_id = poseidon_hash(params...)
-   - Value is locked via promissory_note::RevokeV1 + spend_hook
+   - Value is locked via exactly one promissory_note::TransferV1 (0x04) child whose
+     contract id matches and whose value_commit matches bet_value
 
 2. Reveal Phase (when tx is included in block):
-   - tx_hash is determined by block inclusion (wasm::util::get_tx_hash())
-   - K consecutive block hashes collected from verifying block height
-   - roll = calculate_roll_with_depth(&block_hashes, bet_id, secret_nonce)
-   - The tx_hash is split into 4 field elements and passed as Vec<pallas::Base>
+   - Collects confirmation_depth preceding block hashes
+   - seed = dwow_entropy_contract::derive_seed(&entropy_blocks)
+   - roll = calculate_roll_with_depth(pallas::Base::from(seed), bet_id, secret_nonce)
+   - tx_hash is not used
    - If roll < target: player wins
 
 3. Settlement Phase:
@@ -147,16 +149,15 @@ See [Entropy Module](entropy.md) for the composable randomness API.
 ### Security Analysis of Current Implementation
 
 **Strengths**:
-- Uses block inclusion (PoW-backed) for randomness
-- Combines multiple sources (tx_hash, bet_id, secret_nonce)
+- Uses block hashes (PoW-backed) via `dwow_entropy_contract::derive_seed` for randomness
+- Combines block entropy with `bet_id` and `secret_nonce` in `calculate_roll_with_depth`
 - Secret nonce prevents pre-computation by miner
 - Commit-reveal prevents player manipulation
 
 **Weaknesses**:
-- Relies on `wasm::util::get_tx_hash()` which may not be properly random
 - Miner could have some influence if they also created the bet
 - No formal proof of unpredictability
-- tx_hash depends on transaction ordering in block
+- Entropy depends on the confirmation_depth blocks preceding the verifying block
 
 ---
 
@@ -305,7 +306,8 @@ A block height prediction market was designed as a case study for PoW-backed
 randomness resolution. The `prediction_market` contract referenced by the
 original design does not exist as a standalone contract in the codebase.
 Prediction market functionality is available via [DarkBet Exchange](darkbet_exchange.md),
-which supports AMM-based binary outcome markets with block hash entropy.
+which supports AMM-based binary outcome markets resolved by an oracle-supplied winning outcome;
+it does not use block hash entropy.
 
 Key design principles from the study remain applicable:
 - Block hash entropy from confirmation depth K provides `p^K` manipulation resistance
@@ -322,9 +324,9 @@ These are import functions provided by the WASM runtime — they are NOT zkVM op
 | Function | Description | Status |
 |----------|-------------|--------|
 | `wasm::util::get_block_hash(height)` | Get block hash at height | Implemented |
-| `wasm::util::get_block_height()` | Get current verifying block height | Implemented |
+| `wasm::util::get_verifying_block_height()` | Get current verifying block height | Implemented |
 | `wasm::util::get_tx_hash()` | Get transaction hash | Implemented |
-| `wasm::util::get_block_timestamp()` | Get block timestamp | Implemented |
+| `wasm::util::get_blockchain_time()` | Get block/chain time | Implemented |
 
 ### zkVM Opcodes (In-Circuit)
 
@@ -375,7 +377,7 @@ circuit "VRFVerify" {
 
 Since `VRFVerify` is not implemented, current contracts use:
 
-1. **Oracle attestation**: Oracle signs the randomness, contract verifies signature
+1. **Oracle attestation**: Current contracts do not implement signed-randomness oracle attestation. The oracle contract authenticates an operator commitment in ZK, and consumers (`darkbet_exchange`, `insurance_market`) do not verify an oracle signature.
 2. **Challenge-response**: User provides randomness with ZK proof it's correct
 3. **PoW delay**: Wait for block confirmation, use block hash
 
@@ -422,17 +424,26 @@ Like DarkToshi Dice, Baccarat uses player-selected confirmation depth. Economic 
 ## game_room EntropyMode::TrustedSetup
 
 The [game_room](game_room.md) contract implements a commit-reveal entropy scheme
-via `EntropyMode::TrustedSetup` at `src/contract/game_room/src/entrypoint/entropy.rs`.
-This allows trusted operators or house-selected oracle addresses to contribute
-entropy for multi-player game rooms, using `ContributeEntropyV1` (0x09).
+via `EntropyMode::TrustedSetup` at `src/contract/game_room/src/entrypoint/entropy.rs`,
+using `ContributeEntropyV1` (0x09).
 
-The TrustedSetup mode works as follows:
+**Status:** The original description below is design intent; current code differs.
+`CreateRoomV1` stores `required_entropy_contributions` (a count), not a list of trusted
+contributors. Contributors call `ContributeEntropyV1` themselves: a call with `reveal = None`
+records a commitment, and a call with `reveal = Some(reveal)` checks
+`poseidon_hash([reveal, caller_x, room_id]) == params.commitment` and folds `reveal` into
+`room.combined_entropy` via `poseidon_hash([current, reveal])`. There is no separate
+room-operator reveal. A second call by the same account is rejected because
+`account.entropy_contribution` is set on first contribution. `combined_entropy` is a pairwise
+fold and is not read by any handler or fed into any contract game logic.
+
+The intended design was:
 1. Game room is initialized with an entropy mode and a list of trusted entropy contributors
 2. Contributors call `ContributeEntropyV1` with a commitment to their entropy value
 3. After all contributors have committed, the room operator reveals the combined entropy
 4. The entropy is fed into the game's randomness derivation
 
-This provides a flexible entropy source for games that require coordinated randomness
+This was intended as a flexible entropy source for games that require coordinated randomness
 across multiple players, complementing the block-hash-based approach used by
 DarkToshi Dice, Baccarat, Roulette, and Slot.
 
@@ -440,10 +451,10 @@ DarkToshi Dice, Baccarat, Roulette, and Slot.
 
 | Contract | Entropy Source | Mechanism |
 |----------|---------------|-----------|
-| **DarkToshi Dice** | `wasm::util::get_block_hash()` | `calculate_roll_with_depth()` — K-block cumulative hash |
-| **Baccarat** | `wasm::util::get_block_hash()` | `deal_cards()` — K-block cumulative hash for 4-card dealing |
-| **Roulette** | `wasm::util::get_block_hash()` | Own `draw_winning_number()` — manual entropy extraction |
-| **Slot** | `wasm::util::get_block_hash()` | Direct extraction from 32-byte block hash into 4 × u64 |
+| **DarkToshi Dice** | `wasm::util::get_block_hash()` | `derive_seed` + `calculate_roll_with_depth(seed, bet_id, secret_nonce)` |
+| **Baccarat** | `get_block_hash()` + `derive_seed` | `deal_cards_from_seed(seed, bet_id)` after K-block `derive_seed` |
+| **Roulette** | `get_block_hash()` + `derive_seed` | `draw_winning_number` wraps entropy `draw_single` on the derived seed |
+| **Slot** | `get_block_hash()` + `derive_seed` | `derive_positions_from_entropy` (Poseidon per reel), not 4x u64 extraction |
 | **Lottery** | Block hash via `dwow_sdk::crypto::entropy::draw_unique_range()` | LCG-based without-replacement sampling |
 | **game_room** | `EntropyMode::TrustedSetup` commit-reveal | `ContributeEntropyV1` — multi-party entropy contribution |
 

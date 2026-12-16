@@ -61,15 +61,19 @@ must never mine while behind or on a divergent fork.
   `CREATE_GENESIS` is a separate explicit flag; mining is governed by `MINING_ENABLED` + the
   `CaughtUp` gate, never by the genesis role.
 - The ceremony is deterministic: `init_genesis` (`bin/dwowd/src/lib.rs`) builds block 1 with pinned
-  `timestamp=0`, `previous=blake3([0u8;32])`, `target=BlockTarget::MAX`, `miner=[0u8;32]`, the network
+  `timestamp=0`, `previous=blake3::Hash::from_bytes([0u8; 32])` (an all-zero 32-byte hash, not
+  blake3 of zeros), `target=BlockTarget::MAX`, `miner=[0u8;32]`, the network
   magic bytes embedded in `anchor_tx_id[0..4]`, one coinbase + 9 genesis contract deployments; the hash is
   verified against the compile-time `genesis_hash.txt` (`include_str!("../genesis_hash.txt")`). The hash
   depends on exactly three inputs — the genesis miner key, the magic bytes and the compiled contract WASM.
   `miner=[0u8;32]` is why the coinbase-to-`header.miner` binding enforced for ordinary blocks is EXEMPT at
   genesis (see `block_acceptor.rs`, alongside the witness exemption; there is no block-size cap — it was
-  removed): genesis carries no miner identity, its authenticity is the pin. The pin is POPULATED, and it
-  is enforced by the later `check_genesis_pin` path (`bin/dwowd/src/lib.rs:762,956,973`), not inside
-  `init_genesis`.
+  removed): genesis carries no miner identity, its authenticity is the pin. The pin is POPULATED and
+  enforced on every height-1 block admitted through `accept_block_locked`
+  (`bin/dwowd/src/block_acceptor.rs:209`), which `init_genesis` reaches via
+  `accept_block_with_mempool` (`bin/dwowd/src/lib.rs:688`); it is also checked against the stored
+  and computed genesis hashes in `init_linear` (`bin/dwowd/src/lib.rs:955,985`) and on received
+  genesis (`bin/dwowd/src/task/consensus_linear.rs:329`).
 - **The genesis identity is a single repository-wide value**: the devnet node0 key
   (`contrib/docker/darkwow-testnet/keys.toml`) with the `DRKW` magic. A second node MUST NOT
   independently create genesis; peers reject a divergent genesis via the pinned hash, and a genesis built

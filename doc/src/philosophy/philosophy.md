@@ -39,9 +39,7 @@ affordances is their own affair.
 5. **Lean4-verified ZKVM opcodes**. LessThanOrEqual, IsNotEqual, and BaseDiv
    (BaseDiv's inverse property is `Arithmetic.base_div_mul_cancel`, a theorem in
    `proofs/lean/src/DarkFi/BaseDiv.lean` as of 2026-09-20 — it rested on `pallasPrime`)
-   formally verified — not inherited from upstream. 36 capability-type pairs
-   proven pairwise non-bisimilar with zero `sorry` (which is not the same as assuming
-   nothing — 8 assumptions are declared in `proofs/lean/src/DarkFi/Axioms.lean`).
+   formally verified — not inherited from upstream. 17 primitive types have pairwise-distinct barb sets and 10 non-unifiable pairs are proved distinct with zero `sorry` (which is not the same as assuming nothing — 6 assumptions are declared in `proofs/lean/src/DarkFi/Axioms.lean`; no Lean theorem proves 36 capability-type pairs non-bisimilar).
 
 6. **Per-block Pedersen mass balance**. Σ outputs + Σ burns + Σ fees == Σ inputs
    via additive homomorphism. Cumulative supply commitment chain verifiable
@@ -167,12 +165,12 @@ In DarkWow's implementation:
 | ρ-Calculus Concept | Notation | Rust Implementation | Protocol Effect |
 |-------------------|----------|-------------------|-----------------|
 | Name | `x` | `SecretKey` — a capability the holder can exercise | The wallet holds names; the chain sees only their public faces (commitments) |
-| Barb | `↓x` | `Primitive::barbs()` — each type declares its observable actions | The compiler enforces Nullifier ≠ CoinCommitment; the type checker rejects barbl collisions |
+| Barb | `↓x` | `Primitive::barbs()` — each type declares its observable actions | The compiler enforces Nullifier ≠ Commitment; the type checker rejects barbl collisions |
 | Restriction | `νx.P` | `derive_instance(sk, cid, height)` — scoping a name to a contract instance | Per-block key derivation: miner and wallet compute same sk_H independently, zero shared state |
 | Output | `x!(y)` | Publishing a commitment on-chain | Miner places C_1 in block header; validators verify via ZK proof |
 | Input | `x?(y).P` | AEAD decryption of an encrypted note | Wallet discovers capabilities by decrypting notes; no RPC, no server-side state |
-| Replication | `!P` | Nullifier SMT — a name consumed exactly once | `nf = poseidon_hash(sk, commitment)`; SMT insertion prevents double-spend |
-| Bisimulation | `P ∼ Q` | Type Distinction Principle: two types unify only if their barbs match | `Nullifier` and `CoinCommitment` are both `pallas::Base` but CANNOT be confused — the compiler rejects swaps |
+| Replication | `!P` | Nullifier marker set — a name consumed exactly once | `nf = poseidon_hash(sk, commitment)`; flat sled marker / spent-nullifier set prevents double-spend |
+| Bisimulation | `P ∼ Q` | Type Distinction Principle: two types unify only if their barbs match | `Nullifier` and `Commitment` are both `pallas::Base` but CANNOT be confused — the compiler rejects swaps |
 
 ### The Material Fork
 
@@ -205,9 +203,9 @@ The path from abstract mathematics to material code is:
 6. **Wallet scan** — the pure-function verification (`WalletState = f(AccountManager, ChainBlocks)`)
 
 Each layer enforces the same invariants. The Lean4 proofs verify
-that 36 capability-type pairs are pairwise non-bisimilar. The Rust
+that the 17 primitive types have pairwise-distinct barb sets and 10 non-unifiable pairs are distinct. The Rust
 compiler enforces that `Nullifier` cannot be passed where
-`CoinCommitment` is expected. The WASM type checker rejects
+`Commitment` is expected. The WASM type checker rejects
 `pallas::Base::zero()` where a typed wrapper is required. The
 wallet's pure-function scan independently derives the same keys
 and verifies the same nullifiers — without ever sharing state

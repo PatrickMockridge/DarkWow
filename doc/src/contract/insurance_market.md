@@ -40,7 +40,7 @@ Traditional insurance requires revealing:
 2. **Capability Bounded**: Only the specific required capability is proven, nothing more
 3. **Revocable**: Issuers can revoke capabilities, preventing future use
 4. **Non-Transferable**: Capabilities are bound to secrets only the holder knows
-5. **DAG Privacy**: Which path in a DAG was satisfied remains private
+5. **DAG path is public**: `dag_path_index` is carried in the public call data, copied into the update's `dag_path_satisfied` field and logged, and is not persisted in the stored `Coverage` record; `dag_proof` is never read.
 
 ## Capability-Based Qualification
 
@@ -107,7 +107,7 @@ struct CreateMarketParamsV1 {
 
 ## DAG-Based Coverage Tiers
 
-Coverage tiers can be gated by **Competency DAGs** (Directed Acyclic Graphs) from the Identity contract. This allows complex qualification paths where any one of multiple paths can be satisfied.
+Coverage tiers are not DAG-verified: `PurchaseCoverageWithDAGV1` requires one `promissory_note::transfer_v1` child and, for DAG qualification, checks only that `params.required_dag_id` equals the market's stored `required_dag_id` and that `dag_path_index != u32::MAX`; it never verifies `dag_proof` or calls Identity.
 
 ```
 ┌─────────────────────────────────────────────────────────────────┐
@@ -134,8 +134,8 @@ Coverage tiers can be gated by **Competency DAGs** (Directed Acyclic Graphs) fro
 │  │                                                           │     │
 │  └─────────────────────────────────────────────────────────┘     │
 │                                                                   │
-│  Any PATH satisfied = "Senior Engineer" competency achieved    │
-│  Buyer proves they satisfied a path (without revealing which) │
+│  Any PATH satisfied = "Senior Engineer" achieved (design)         │
+│  Host checks DAG id and path index; dag_proof unread              │
 │                                                                   │
 └─────────────────────────────────────────────────────────────────┘
 ```
@@ -165,7 +165,7 @@ PREMIUM_COVERAGE (up to $1M):
 | 0x03 | UnderwriteV1 | Standard underwriting |
 | 0x04 | PurchaseCoverageV1 | Standard coverage purchase |
 | 0x05 | FileClaimV1 | File claim when covered event occurs |
-| 0x06 | ResolveClaimV1 | Oracle-based claim resolution |
+| 0x06 | ResolveClaimV1 | Permissionless resolution using caller-supplied `is_valid`/`payout_amount`; no oracle or attestation check |
 | 0x07 | WithdrawPremiumV1 | Underwriter withdraws premiums |
 | 0x08 | UpdatePremiumV1 | Adjust premium rate |
 
@@ -295,7 +295,7 @@ pub struct InsuranceMarket {
 │         │                         │          )                       │
 │         │                         │────────────────────────►│         │
 │         │                         │                          │         │
-│         │                         │              (verifies DAG via Identity)  │
+│         │                         │  (no DAG verification; path only)  │
 │         │                         │                          │         │
 │         │                         │         COVERAGE APPROVED         │
 │         │                         │         (identity hidden)         │
@@ -362,15 +362,15 @@ Bond mechanics:
 - Bond is slashed if claims are paid out
 - Slash amount = `claim_amount × (1 - performance_score/10000)`
 - Better performance → smaller slash
-- Underwriter can withdraw bond when coverage expires
+- There is no bond-withdrawal endpoint: `WithdrawPremiumV1` pays only `earned_premiums`; `bond_amount` is reduced only by claim slashing.
 
 ## Integration with Other Contracts
 
 | Contract | Integration |
 |----------|-------------|
-| Identity | O-Cap authorization via capabilities and DAGs |
+| Identity | O-Cap authorization via capabilities; DAG qualification is not verified |
 | PromissoryNote | Premium payments and claim payouts via `transfer_v1` (0x04); no `RevokeV1` or `IssueV1`. The plain paths use only a PN transfer child; the capability-gated underwrite path has **two** children — PN `transfer_v1` and `Identity::VerifyCapabilityV1` |
-| Oracle | Claim resolution attestation |
+| Oracle | Not used: `RiskType.oracle_pubkey` is stored but never consulted; `ResolveClaimV1` performs no attestation or authority check |
 
 ## Promissory Note Lifecycle Integration
 
@@ -399,6 +399,8 @@ The Insurance Market holds premiums and underwriter bonds in escrow. Premiums ar
 earned by underwriters over the coverage period. Bonds are slashed proportionally
 when claims are paid. The contract tracks per-underwriter performance for slash
 calculation.
+
+Implementation gap: the contract tracks premium/bond accounting but does not verify that child transfer outputs pay the contract (PN's wire `Output` exposes only commitments, an encrypted note and `spend_hook`, with no recipient or plaintext amount), so it cannot hold funds in escrow as described.
 
 ### Cross-Contract Validation
 

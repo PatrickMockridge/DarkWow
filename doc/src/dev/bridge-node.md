@@ -44,7 +44,11 @@ contracts, and universal_relayer into one deployable image.
   - Zcash: zcashd
   - Litecoin: litecoind
   - Aztec: Aztec sequencer endpoint
-- **DarkWow wallet** — optional, for pre-seeding mining keys via `WALLET_SECRET_FILE`
+- **DarkWow keys** — a `keys.toml` declaring the node's section
+  (`[<NODE_NAME>] wallet_secret`), mounted and passed with `--keys keys.toml` (or
+  `darkwow node --role ... --identity ... --keys keys.toml`). `WALLET_SECRET_FILE`
+  does not pre-seed a node key: `dwowd` only reads `keys.toml` section `NODE_NAME`
+  and hard-errors without it.
 
 ## Quick Start
 
@@ -207,8 +211,8 @@ docker exec <container> bash -c 'exec 3<>/dev/tcp/127.0.0.1/31345; echo '"'"'{"j
 # Relayer status
 docker exec <container> /app/universal_relayer --config /root/.config/dwow/universal_relayer.toml status
 
-# Chain sync status
-docker exec <container> bash -c 'exec 3<>/dev/tcp/127.0.0.1/31345; echo "{\"jsonrpc\":\"2.0\",\"method\":\"blockchain.info\",\"params\":[],\"id\":1}" >&3; timeout 3 cat <&3'
+# Chain sync status (raw TCP JSON-RPC; height is returned as a string)
+docker exec <container> bash -c 'exec 3<>/dev/tcp/127.0.0.1/31345; echo "{\"jsonrpc\":\"2.0\",\"method\":\"blockchain.get_height\",\"params\":[],\"id\":1}" >&3; timeout 3 cat <&3'
 ```
 
 ## Data Persistence
@@ -230,8 +234,10 @@ verify network connectivity. If running behind NAT, set `EXTERNAL_ADDR` to
 your public IP.
 
 **Contract deployment fails.** Ensure the chain is synced (height > 0) and
-the wallet has sufficient funds for deployment fees (42,000,000 DARK per
-transaction). Check `docker logs` for specific error messages.
+the wallet has sufficient funds for deployment fees. Deployment fees are
+dynamic: a FeeV3 computation fee (`gas × CF × tier × risk`) plus a flat
+storage fee of `wasm_kB × BASELINE_STORAGE`; there is no fixed 42,000,000 fee.
+Check `docker logs` for specific error messages.
 
 **Relayer can't connect to external chains.** Verify each chain's RPC endpoint
 is reachable from the container. Host networking mode (`--network=host`) is
@@ -246,7 +252,8 @@ contract is deployed and initialized.
 All contracts are **EXPERIMENTAL** and **UNAUDITED**. The bridge handles
 cross-chain asset transfers — bugs can result in permanent loss of funds.
 
-- Use `WALLET_SECRET_FILE` mounted as a Docker secret, never environment variables
+- Mount `keys.toml` (declaring `[<NODE_NAME>] wallet_secret`) as a Docker secret
+  and launch with `--keys keys.toml`; never pass secrets via environment variables
 - Store relayer private keys in Docker secrets, not in environment variables
 - Run each chain's full node yourself rather than trusting third-party RPCs
 - The bridge ZK circuits for chain-specific deposit verification (XMR, ZEC, AZT, LTC)

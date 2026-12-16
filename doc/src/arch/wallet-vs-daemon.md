@@ -18,9 +18,12 @@ what they share, and gives the resource and dependency implications of each mode
 │  Permanent async executor       │  │  smol::block_on() only for      │
 │  7+ always-running tasks:       │  │  Network-category commands      │
 │                                 │  │                                 │
-│  ▸ P2P: inbound + outbound      │  │  ▸ P2P: outbound client only   │
-│  ▸ RPC: 4 servers (main, mgmt,  │  │  ▸ No RPC servers              │
-│    stratum, merge-mining)       │  │  ▸ No mining                   │
+│  ▸ P2P: inbound + outbound      │  │  ▸ P2P: outbound (+ inbound if  │
+│                                 │  │    `[net] inbound` configured)  │
+│  ▸ RPC: 4 servers (main, mgmt,  │  │  ▸ No TCP RPC; daemon exposes   │
+│    stratum, merge-mining)       │  │    unix-socket JSON-RPC at      │
+│                                 │  │    /tmp/dww-{network}.sock      │
+│                                 │  │  ▸ No mining                   │
 │  ▸ Mining: built-in + stratum   │  │  ▸ No mempool                  │
 │  ▸ Mempool: 10k tx, 1hr TTL    │  │  ▸ No WASM execution           │
 │  ▸ WASM execution: full runtime │  │  ▸ No block validation         │
@@ -84,11 +87,11 @@ plugins).
 | | Daemon | Wallet |
 |---|---|---|
 | **dwow_core feature** | `net-node` (+ `rpc`) | `net-wallet` |
-| **net-wallet** | ✓ (via `net-node`) | ✓ — P2p + sessions + transport (TCP+TLS), ManualSession only |
+| **net-wallet** | ✓ (via `net-node`) | ✓ — P2p + sessions + transport (TCP+TLS); four compiled sessions (inbound, outbound, manual, direct) |
 | **net-node** | ✓ — + refine-session, protocol-seed, seed-sync-session (serves peers) | — not compiled |
 | **P2P module** | `dwow_core::net::P2p` | `dwow_core::net::P2p` (same) |
-| **Connection model** | Full node: inbound + outbound | Pure client: outbound only |
-| **Session management** | 6 session types, all active | 6 session types, inbound is no-op |
+| **Connection model** | Full node: inbound + outbound | Inbound (if `[net] inbound` configured, default empty) + outbound |
+| **Session management** | 6 session types, all active | 4 compiled sessions: inbound, outbound, manual, direct; inbound active when `[net] inbound` is configured (default empty), not a no-op; sync/broadcast use `SyncPeer` |
 | **Host management** | HostContainer: grey/white/gold/black/dark lists | HostContainer (same code, less data) |
 | **Protocols** | Full protocol registry | Full protocol registry (same code) |
 | **Metering** | Per-message rate limiting queues | Per-message rate limiting queues (same code) |
@@ -127,19 +130,21 @@ consume it differently:
      dwow_transport            Each transport independent
 ```
 
-**Wire protocol**: Both binaries speak the same protocol at the byte level —
-magic bytes prefix, binary `VersionMessage`/`VerackMessage` handshake, varint
-framing. They share `dwow_core::net::message` types (compiled via `net-wire`).
-The wallet can sync from any `dwowd` node because they share this protocol.
-But the daemon's full protocol suite (ping/pong, address gossip, seed sync,
-hole punching) is absent from the wallet — it only implements the messages it
-needs (`GetTip`/`Tip`, `GetBlocks`/`Blocks`, `TxMessage`).
+**Wire protocol**: Wallet sync and broadcast use `dwow_chain::sync_connection` JSON frames:
+4 magic bytes + varint command string + varint JSON payload; commands
+`synchello`/`synchelloack`, `lineargettip`/`lineartip`,
+`lineargetblocks`/`linearblocks`, and `broadcasttx`/`broadcasttxack`. This path
+does not use the legacy `VersionMessage`/`VerackMessage` handshake or a
+`TxMessage`. Both binaries speak the same sync protocol, so the wallet can sync
+from any `dwowd` node and broadcast through it; the daemon's full P2P protocol
+suite (ping/pong, address gossip, seed sync, hole punching) is absent from the
+wallet's sync path.
 
 ## Blockchain Processing
 
 | | Daemon | Wallet |
 |---|---|---|
-| **Block validation** | Full: PoW, PoW consensus, Uncle Merkle, WASM execution, ZK verification, Pedersen mass balance, finality | None — inserts blocks as-is from P2P sync |
+| **Block validation** | Full: PoW, PoW consensus, Uncle Merkle, WASM execution, ZK verification, Pedersen mass balance, finality | Partial: validates tx-merkle root and previous-height continuity; no PoW, ZK, WASM or consensus semantic validation (deferred to nodes) |
 | **Contract execution** | Full WASM runtime (`wasmer`, Singlepass) | No execution |
 | **Mempool** | Yes (10k tx, 1hr TTL) | No |
 | **Mining** | Built-in miner + Stratum + Merge-mining | No |
@@ -187,7 +192,7 @@ is cheap (decryption, Merkle proof verification) and belongs in the wallet.
 | FeeBuilder | `bin/dww/src/fee_builder.rs` | FeeV3 / storage fee computation |
 | Deploy | `bin/dww/src/deploy.rs` | DeployV1 transaction data extraction |
 | ManifestResolver | `bin/dww/src/manifest_resolver.rs` | On-chain ABI queries |
-| ManifestVerify | `bin/dww/src/manifest_verify.rs` | Manifest-vs-WASM verification; wired in `scan.rs:843` and `dispatch.rs:375` |
+| ManifestVerify | `bin/dww/src/manifest_verify.rs` | Manifest/WASM helpers (`verify`, `extract_embedded_circuits`); `scan.rs:843` extracts embedded circuits and `dispatch.rs:375` displays the stored verdict; manifest-vs-WASM `verify` has no production caller |
 | ContractMetadata | `bin/dww/src/contract_metadata.rs` | Contract metadata record types |
 | SyncTask | `bin/dww/src/sync_task.rs` | P2P block sync loop |
 | P2pWallet | `bin/dww/src/p2p_wallet.rs` | Wallet-owned P2P client config |
@@ -221,7 +226,7 @@ different feature sets for their different roles:
 | Feature | Daemon (`dwowd`) | Wallet (`dwow_wallet`) | What It Pulls In |
 |---|---|---|---|
 | `blockchain` | ✓ | ✓ | `bs58`, `dwow-serial`, `tx`, `util` — chain types, tx types |
-| `net-wallet` | ✓ (via `net-node`) | ✓ | P2p + sessions + channel + connector + settings + transport (TCP+TLS), ManualSession only |
+| `net-wallet` | ✓ (via `net-node`) | ✓ | P2p + sessions + channel + connector + settings + transport (TCP+TLS); four compiled sessions (inbound, outbound, manual, direct) |
 | `net-node` | ✓ | — | `net-wallet` + refine-session, protocol-seed, seed-sync-session — the node serves peers |
 | `rpc` | ✓ | — | All 4 JSON-RPC servers (main, management, stratum, merge-mining) |
 | `wasm-runtime` | ✓ | — | `wasmer`, `wasmer-compiler-singlepass`, `wasmer-middlewares` |
@@ -229,10 +234,12 @@ different feature sets for their different roles:
 
 The wallet enables **`blockchain` + `net-wallet` + `async-serial`** from `dwow_core`.
 The `net-wallet` feature includes P2p + sessions + channel + connector + settings +
-transport (TCP+TLS only); the wallet connects DIRECTLY to its configured `peers`
-(ManualSession) and never performs seed/hostlist exchange. `net-node` re-adds the
-seed/hostlist machinery so mining nodes can serve peers. The wallet and daemon
-share the same P2P code — the only difference is the feature flags.
+transport (TCP+TLS only); four sessions are compiled (inbound, outbound, manual,
+direct), and inbound listens only when `[net] inbound` addresses are configured
+(default empty; the wallet connects directly to its configured `peers` via
+ManualSession). `net-node` re-adds the seed/hostlist machinery so mining nodes can
+serve peers. The wallet and daemon share the same P2P code — the only difference
+is the feature flags.
 
 When the wallet does need exotic transports (Tor, SOCKS5), it enables the
 optional `dwow_transport` crate — not `dwow_core::net`. The transport crate
@@ -248,9 +255,10 @@ ProcessNet(wallet) ⊂ ProcessNet(node)
 ```
 
 - **`net-wallet`** = `ProcessNet(wallet)` — `ProtocolAddress | ProtocolVersion`.
-  Basic P2P with TCP+TLS transport, ManualSession only: the wallet connects
-  directly to its configured peers, no seed/hostlist exchange. Used by
-  `dwow_wallet`.
+  Basic P2P with TCP+TLS transport and four compiled sessions (inbound, outbound,
+  manual, direct); inbound listens only when `[net] inbound` is configured
+  (default empty). The wallet connects directly to its configured peers with no
+  seed/hostlist exchange. Used by `dwow_wallet`.
 - **`net-node`** = `ProcessNet(node)` — `ProcessNet(wallet) | RefineSession |
   ProtocolSeed | SeedSyncSession`. Used by `dwowd` — peer refinement
   (greylist/whitelist) plus the seed machinery, with structured fan-out
@@ -304,9 +312,9 @@ nullifier sets, contract trees) that the wallet does not need.
 
 | | Daemon | Wallet |
 |---|---|---|
-| **Inbound** | Yes (listen on configured port + transport ports) | No |
-| **Outbound** | Yes (seed connections, peer mesh) | Yes (seed connections only, fetch blocks) |
-| **Ports** | Configurable main port + stratum port + mm port + transport ports | No open ports |
+| **Inbound** | Yes (listen on configured port + transport ports) | Only if `[net] inbound` is configured (default empty) |
+| **Outbound** | Yes (seed connections, peer mesh) | Yes (configured peers, fetch blocks) |
+| **Ports** | Configurable main port + stratum port + mm port + transport ports | Only if `[net] inbound` is configured |
 | **Bandwidth** | Serve blocks to peers, relay transactions | Download blocks, broadcast own transactions |
 | **Protocols** | Full P2P (version, ping, address, seed, holepunch) + sync (GetTip/GetBlocks) | Sync only (GetTip/GetBlocks) + tx broadcast |
 
@@ -316,7 +324,6 @@ nullifier sets, contract trees) that the wallet does not need.
 - Mine blocks and earn block rewards
 - Serve the P2P network (be a public peer)
 - Run stratum for external miners
-- Operate a relayer (XMR, ZEC, AZT, LTC, universal)
 - Run merge-mining infrastructure
 - Host JSON-RPC for block explorer or other services
 

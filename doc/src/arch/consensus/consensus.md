@@ -19,7 +19,7 @@ rationale and architectural divergence.
 | Uncle block creation + merkle tree | [IMPLEMENTED] | `src/linear/src/block.rs` |
 | Uncle proof verification (stateless) | [IMPLEMENTED] | `src/linear/src/validation.rs` |
 | Pin reward (value-level) | [IMPLEMENTED] | `src/linear/src/chain_state.rs` |
-| Pin reward (Pedersen commitment split) | [IMPLEMENTED] | `validation.rs` (`check_uncles`, the derived `pin_confirmed` check at `:406-415`; the split is *verified* as integer arithmetic, not as a commitment equation — see `uncle_merkle.md`) |
+| Pin reward (Pedersen commitment split) | **[PARTIAL]** — value-level split implemented; Pedersen per-uncle commitments not implemented | `validation.rs` (`check_uncles`, the derived `pin_confirmed` check at `:406-415`; the split is *verified* as integer arithmetic by `supply_chain.rs::verify_uncle_split`, not as a commitment equation — see `uncle_merkle.md`) |
 | Exponential reward schedule | [IMPLEMENTED] | `src/sdk/src/blockchain.rs` (`expected_reward` `:1045`, `fixed_pow_decay` `:1067`) |
 | nullifier_root block header verification | **[RESERVED — not implemented]** | The field is `[0u8; 32]` at every construction site and is in the PoW preimage; nothing compares it. See Phase 6 below. |
 | Supply audit (Pedersen mass balance) | [IMPLEMENTED] | `src/linear/src/proof_of_token_balance.rs` |
@@ -68,7 +68,10 @@ bounds in this repository that were set this way are the model to follow:
   (`MAX_BLOCK_BATCH`), derived from a *measured* largest payload: the genesis block,
   whose 9 contract-WASM deployments measure **~11.35 MiB**, plus headroom.
 - `bin/dwowd/src/proto/linear_broadcast.rs` — the block-broadcast receive bound is
-  **100 MB** (`MAX_GENESIS_SIZE`), ~8.8x the measured ~11.35 MiB genesis.
+  **32 MiB**, registered as `BlockBroadcast`'s `Message::MAX_BYTES` from
+  `MAX_FRAME_PAYLOAD` (`linear_broadcast.rs:105-115`); the 100 MB `MAX_GENESIS_SIZE`
+  remains only as the decode-side allocation guard inside `decode_async`
+  (`linear_broadcast.rs:214-224`), ~8.8x the measured ~11.35 MiB genesis.
 
 **Both bullets were wrong here until 2026-09-25, in the section written to make
 these numbers derivable.** The first said 16 MiB where the code enforces 32. The
@@ -112,32 +115,29 @@ section asserted that they did.** An adversarial audit refuted it. The truth:
 |---|---|---|
 | sync frame (`MAX_FRAME_PAYLOAD`) | 32 MiB | yes — rejected before allocating |
 | `Blocks` message (`MAX_BLOCK_BATCH`) | 32 MiB | yes |
-| block broadcast, receive (`MAX_GENESIS_SIZE`) | **100 MB** | yes — the decode-side `take` |
-| block broadcast, boundary codec | — | **removed.** `dwow_core::impl_boundary_codec!` has no reader anywhere in the tree and the macro's arguments were dropped with it; the enforced bound is `Message::MAX_BYTES`, set by the `impl_p2p_message!` calls (`src/linear/src/sync_types.rs:362-366`). This row read "32 MiB — **no — inert**" until 2026-10-12 (`F-355`), presenting a rail that had been deleted. |
+| block broadcast, receive (`Message::MAX_BYTES`) | 32 MiB | yes — checked in `message_publisher` (`M::MAX_BYTES > 0 && length > M::MAX_BYTES`); the 100 MB `MAX_GENESIS_SIZE` remains only as an inner decode-side `take` allocation guard in `decode_async` |
+| block broadcast, boundary codec | — | **removed.** `dwow_core::impl_boundary_codec!` has no reader anywhere in the tree and the macro's arguments were dropped with it; the live bound is `Message::MAX_BYTES`, registered for `BlockBroadcast` at `bin/dwowd/src/proto/linear_broadcast.rs:105-115` (the sync message registrations are at `src/linear/src/sync_types.rs:359-362`). This row read "32 MiB — **no — inert**" until 2026-10-12 (`F-355`), presenting a rail that had been deleted. |
 | transaction (`TX_MAX_BYTES`) | 32 MiB | yes |
 | unknown-command drain (`MAX_INBOUND_PAYLOAD`) | 32 MiB | yes |
 | `MAX_BATCH_BYTES` (batching target) | 12 MiB | trims a batch, never rejects |
 
-The 32 MiB written into `impl_boundary_codec!(BlockBroadcast, …)` **changed nothing
-at runtime**: `BoundaryCodec::MAX_BYTES` has no reader anywhere in the tree, and the
-check that would consume it reads `Message::MAX_BYTES`, which `BlockBroadcast`
-registers as `0` — so that check is skipped entirely for blocks. The broadcast
-rail's real bound is 100 MB, inherited and unchanged. A commit message in this
-repository cited `net/message_publisher.rs:278` as the mechanism that banned a peer
-for an oversize block; that line cannot fire for this message type.
-
-**The mismatch that follows is a live defect, stated rather than smoothed over.** A
-node without a `linearlblock` dispatcher (the wallet) that is pushed a block frame
-between 32 MiB and 100 MB returns `MessageInvalid`, and under `BanPolicy::Strict`
-that bans the sender — while `MAX_INBOUND_PAYLOAD`'s own comment claims it "must be
-at least as large as the block bound". Against the broadcast rail it is not.
+`BlockBroadcast` is registered with `MAX_BYTES = dwow_chain::sync_connection::MAX_FRAME_PAYLOAD`
+(32 MiB) at `bin/dwowd/src/proto/linear_broadcast.rs:105-115`, so the
+`message_publisher` length check (`M::MAX_BYTES > 0 && length > M::MAX_BYTES`,
+`src/net/message_publisher.rs:283-290`) applies to block broadcast frames:
+over-32-MiB frames are rejected as `PolicyRefused`. `MAX_INBOUND_PAYLOAD` is also
+32 MiB (`src/net/message.rs:137`). The 100 MB `MAX_GENESIS_SIZE` remains only as
+the decode-side `take` allocation guard inside `decode_async`
+(`linear_broadcast.rs:214-224`); it is not the broadcast rail's effective bound,
+and the earlier `MAX_BYTES = 0`/100 MB mismatch is no longer present.
 
 The rule that must hold is the one the previous arrangement violated: **a rail that
 carries a block must accept what another rail accepts, and a drain bound must be at
 least as large as the block bound.** That arrangement had the sync rail at 16 MiB,
 the broadcast rail at 4 MiB and the drain at 4 MiB, so the same block was relayable
-by one rail and peer-banned by another. That specific defect is fixed; the
-100 MB/32 MiB mismatch is not.
+by one rail and peer-banned by another. The surviving `MAX_GENESIS_SIZE` 100 MB
+`take` is an allocation guard inside the 32 MiB frame check, not a wider acceptance
+bound.
 
 **A node-local bound is a policy bound, not a validity rule.** A node may apply a
 local resource limit — an allocation guard, a rate limit, a frame size — and such
@@ -220,7 +220,11 @@ Rejection is strictly dominated - accepting gives 50%+ reward, rejecting gives 0
 Uncle blocks are referenced in canonical blocks via a merkle tree:
 - Uncle merkle root stored in canonical block header
 - Merkle proof provides stateless verification
-- No uncle storage required for verification (only for archival)
+- Merkle-proof verification is stateless given a header, proof, root, and per-height
+  target, but full block acceptance requires chain state: each uncle's target is
+  resolved from chain history (`block_target_at`) and cross-block dedup requires the
+  stored uncle-hash set (`stored_uncle_hashes` from the `uncles` sled tree). Uncles
+  are persisted in `uncles` and `uncles_by_height` at connect.
 
 ### Reward Distribution
 
@@ -255,9 +259,14 @@ types participating in the Pedersen mass balance proof carry the `MassBalance` p
 | `MassBalanceFeeV3CallData` | `0x08` | Single-domain: `↓pay-fee` [mass_balance] (plaintext fee + tier) |
 
 The `MassBalance` prefix is a strong signal: code referencing these types
-participates in the consensus-critical block proof. The supply audit verifies
-every `MassBalanceCoinbaseV1CallData` (coinbase mint) and `MassBalanceFeeCollectV1CallData`
-(fee redistribution) against the Pedersen cumulative commitment chain. A
+participates in the consensus-critical block proof. `verify_proof_of_token_balance`
+checks the per-block Pedersen mass balance for `BurnV1`, `TransferV1`, `SpendV1` and
+`FeeV3` calls; it skips the coinbase (`PoWRewardV1`), `FeeCollectV1`, `UncleMintV1`
+and `MintV1`. The cumulative supply chain `S_H = S_{H-1} + C_H` is enforced by the
+plaintext `PoWRewardV1` entrypoint. `FeeCollectV1` is verified in plaintext against
+`fees_db`, duplicate-commitment and `token_commit` checks and is not checked against
+the Pedersen cumulative chain; if `FeeCollectV1` is intended to be under the
+cumulative audit, that is an unmet requirement. A
 `MassBalanceFeeV3CallData` carries the mass_balance barb (`↓pay-fee`, value
 conservation); mempool admission needs no barb — the fee is plaintext in
 `FeeParamsV3` and the tier gate is a plain comparison (mempool.md §5.2).
@@ -403,14 +412,22 @@ The key equation:
 C_base = C_effective + Σ C_uncle_i
 ```
 
-where `C_base` is the ZK-proven coinbase commitment (the full base reward
-`expected_reward(H)`), `C_effective` is the canonical miner's share, and
+where `C_base` is the plaintext coinbase's Pedersen value commitment (the full base
+reward `expected_reward(H)`), `C_effective` is the canonical miner's share, and
 `C_uncle_i` are deterministic uncle reward commitments. The mass balance holds
 by Pedersen additive homomorphism — the split neither creates nor destroys
 value. No new ZK proofs are needed.
 
-**Production pattern:** DarkWow-unique — a subtractive Pedersen split verified
-by commitment homomorphism rather than a per-uncle ZK circuit.
+**Current implementation (value-level, not commitment-level):** The code enforces
+only the value equation. `CumulativeSupplyChain::verify_uncle_split(base_reward,
+block.header.total_reward, &[total_pin])` checks
+`header.total_reward + Σ accepted pin_confirmed == expected_reward(height)`
+(`src/linear/src/supply_chain.rs:318-331`), and is called from `connect_block`
+(`src/linear/src/chain_state.rs:1244-1252`). The per-uncle Pedersen audit
+commitments `C_uncle_i = u_i·G_v + r_i·G_r` and deterministic blinds
+`r_i = blake3(uncle_hash || u_i || H)` are specified in `uncle_merkle.md` but not
+implemented (`OBL-C85`; see the status there). Property 2's per-`r_i` verification
+is therefore an unmet requirement, not a live check.
 
 The header field `total_reward` SHALL equal the canonical miner's effective
 reward:
@@ -429,18 +446,27 @@ The two-property supply audit system covers uncle splits:
   `new_cumulative_commit == old_cumulative_commit + C_base` where `C_base` is the full
   base reward commitment. The entrypoint does not know about the split — it checks the
   total was minted correctly, in the clear (no ZK proof rides on the coinbase).
-- **Property 2 (Pedersen binding)**: Any node SHALL be able to recompute every
-  `r_i` deterministically and verify `C_effective + Σ C_uncle_i = C_base` for
-  every block, using only public data (uncle hashes, pins, heights).
+- **Property 2 (Pedersen binding — requirement, not implemented)**: Any node SHALL be
+  able to recompute every `r_i` deterministically and verify
+  `C_effective + Σ C_uncle_i = C_base` for every block, using only public data (uncle
+  hashes, pins, heights). No node currently computes `C_uncle_i` or `r_i` (`OBL-C85`);
+  the live check is the value-level `verify_uncle_split()` above.
 
 Together: the **plaintext entrypoint check** guarantees correct total emission — there is
-no ZK proof on the coinbase (`transaction.rs:241-244`) — and the Pedersen mass balance
-guarantees correct distribution. The distribution check could be bypassed by a
-commitment mix-up, but it cannot create value; a Pedersen binding break could falsify a
-split, but not increase total supply.
+no ZK proof on the coinbase (`transaction.rs:241-244`) — while correct distribution is
+currently enforced only at value level; the Pedersen per-`r_i` verification is specified
+but unmet. The distribution check could be bypassed by a commitment mix-up, but it cannot
+create value; a Pedersen binding break could falsify a split, but not increase total
+supply.
 
-> **Status:** full uncle minting (each `C_uncle_i` spendable in `commitment_set`,
-> reversed on disconnect) is a tracked gap — see
+> **Status:** full uncle minting is implemented via `UncleMintV1` (0x07):
+> `build_uncle_mint_tx` creates one note per accepted uncle; `connect_block` persists
+> each `output.commitment` in the block batch and `commitment_set`
+> (`chain_state.rs:1437-1460,1695-1709`); `block_acceptor` binds each note's value and
+> key to an included uncle and checks the value sum against Σ pin
+> (`block_acceptor.rs:496-547`); `disconnect_block` removes those commitments
+> (`chain_state.rs:2045-2061`). This is distinct from the unimplemented per-uncle
+> Pedersen audit commitments `C_uncle_i`. See
 > [uncle_merkle.md §Uncle Minting & Maturity](uncle_merkle.md#uncle-minting---maturity).
 
 ### Economic Implications
@@ -458,7 +484,7 @@ The linear blockchain's consensus model is **ideal for testing**:
 2. **Explicit reorgs**: a heavier chain triggers `disconnect_block`; deterministic state
    transitions mean the same blocks always produce the same result, so a reorg is a
    recorded transition rather than an ambiguous speculative commit.
-3. **Stateless verification**: Only block headers + merkle proofs needed. No WASM execution.
+3. **Stateless uncle verification**: Uncle proofs verify with only headers, merkle paths, and PoW targets, without re-executing WASM. Full block validation is not stateless: `accept_block` runs structural/uncle checks, proof-of-token-balance, L2 witness verification, host reward checks, and `execute_block` WASM re-execution before `connect_block` commits.
 4. **Overlay-backed writes**: canonical calls share one `SledTreeOverlay`
    (`execution.rs:241-245`) and commit atomically; there is no per-call private overlay.
 5. **Isolated**: Can run 5-node localnet harness with full consensus without the full validator stack.
@@ -625,8 +651,9 @@ Source: [`src/linear/src/consensus.rs`](../../../../src/linear/src/consensus.rs)
 1. **Record timestamp**: `record_block(timestamp)` pushes the new block's
    timestamp into the sliding window (max 20 entries, oldest evicted first).
 
-2. **Compute average interval**: Sum intervals between the last 10 timestamps
-   in the window, divide by count.
+2. **Compute average interval**: Take the last `n = min(timestamps.len(), 10)`
+   timestamps in the window, sum the `n - 1` intervals between consecutive
+   entries, and divide by `n - 1`.
 
 3. **Compute ratio**: `ratio = target_block_time / avg_interval` clamped to
    `[0.5, 2.0]`.
@@ -642,7 +669,8 @@ Source: [`src/linear/src/consensus.rs`](../../../../src/linear/src/consensus.rs)
 ### Formula
 
 ```
-avg_interval = sum(last_10_intervals) / (n - 1)
+n = min(timestamps.len(), 10)                 # number of timestamps, not intervals
+avg_interval = total_interval(last n timestamps) / (n - 1)
 ratio = clamp(target_block_time / avg_interval, 0.5, 2.0)
 delta = clamp(ratio - 1.0, -0.10, +0.10)
 new_target = clamp(target / (1.0 + delta), min_target, max_target)
@@ -658,8 +686,8 @@ new_target = clamp(target / (1.0 + delta), min_target, max_target)
   increase of 10%)" — and that clamp was not merely stale, it had the **sign wrong**, easing the
   target ~11% where its own comment claimed to harden it. `OBL-C37` is the row; both routes out of
   the branch are shut, and this description was the last one open (`F-352`).
-- **Window not full** (`< 20 timestamps`): Uses up to 10 most recent
-  intervals from whatever timestamps are available.
+- **Window not full** (`< 20 timestamps`): Uses the last up to 10 timestamps
+  from the available window, yielding at most 9 intervals.
 
 ### Conventional Difficulty
 
@@ -673,7 +701,7 @@ difficulty = u32::MAX / target
 ### Configuration
 
 ```toml
-[network_config."darkwow-testnet".pow]
+[network_config."darkwow-testnet".net.pow]
 target_block_time = 120       # seconds
 initial_target = 268435455    # 0x0FFFFFFF, ~16 hashes expected per block
 min_target = 1                # hardest possible
@@ -920,9 +948,10 @@ Phase 0 — Structural (validate_block_structure):
   0.2 transactions[0].contract_calls[0] is PoWRewardV1 (contract_id == NATIVE_TOKEN, data[0] == 0x05)
   0.3 Exactly one PoWRewardV1 call in block
   0.4 Coinbase nullifier is non-zero
-  0.5 FeeCollectV1 rules (consensus-coinbase.md §3.15):
-      at most one FeeCollectV1 call (data[0] == 0x06);
-      present iff sum of FeeV3 (0x08) fees in block > 0 (checked add — overflow rejects);
+  0.5 FeeCollectV1 structural rules (consensus-coinbase.md §3.15):
+      at most one native-token FeeCollectV1 call (data[0] == 0x06);
+      present iff the block has at least one native-token FeeV3 call
+        (0x08 with valid minimum call-data length, selector + >= 444 bytes);
       must be the final transaction
 
 Phase 1 — PoW:
@@ -935,8 +964,12 @@ Phase 2 — Chain Continuity:
 Phase 3 — Nullifier + Coinbase Verification:
   3.1 Extract nf from PoWRewardV1 call data (plaintext)
   3.2 nf NOT IN host nullifier set (duplicate claim = reject)
-  3.3 nf == poseidon_hash(sk_H, C) — verified in the clear by pow_reward_v1
-  3.4 reward == expected_reward(H) — emission schedule enforcement
+  3.3 nf is non-zero (Phase 0.4 and pow_reward_v1) and not in the host nullifier
+      set — no code verifies nf == poseidon_hash(sk_H, C); sk_H is private to the
+      miner, so that relation is an unmet gap if it is required
+  3.4 reward: pow_reward_v1 requires pr.input.value == expected_reward(H); the host
+      requires header.total_reward == expected_reward(H) - Σ accepted pin_confirmed,
+      and effective_value + total_pin == input.value
   3.5 FeeCollectV1 is plaintext — no witness verification
       (L2: decode_and_reconcile + verify_core_tx_with_tables; the core tx
       carries one empty proof slot per metadata call)
@@ -958,6 +991,27 @@ Phase 6 — Nullifier Set Update:
 Phase 7 — Atomic Commit:
   Commit block, contracts overlay, supply chain, commitments, nullifiers in single sled transaction
 ```
+
+**Phase 0.5 checks fee-call presence, not fee values.** `validate_block_structure`
+counts native-token FeeV3 calls (`as_mass_balance_fee_v3().is_some()`, which
+requires selector `0x08` and at least 444 bytes) and matches call counts and
+positions; it never decodes `FeeParamsV3` fees or adds them, so a present zero-fee
+FeeV3 call still requires a FeeCollectV1 structurally. Fee-value decoding and
+summation occur in the FeeV3/FeeCollectV1 execution path: FeeV3 accumulates fees
+with plain `u64` addition in the contract entrypoint (`current + fee_val.fee.get()`),
+and FeeCollectV1 compares `total_fees` against `fees_db[H]`. No checked-add overflow
+rejection exists at this phase.
+
+**Ordering gap (open).** The ordered-phase requirement above is normative, but
+current `accept_block_locked` does not meet the full Phase 2/3/6 ordering. It runs
+Phase 0 structure, uncle validation, proof-of-token-balance, Stage-1 PoW, L2 witness
+verification, host reward/coinbase/uncle-note checks, and then `execute_block` WASM;
+only inside `connect_block` does it run `check_block_header` (height continuity,
+previous hash, merkle root, and Stage-2 target), timestamp validation,
+finality-conflict check, declared-nullifier reconciliation/replay gate, and coinbase
+maturity. Phase 0 structure and Stage-1 PoW do precede WASM, and Phase 4/5 execution
+and Phase 7 commit are ordered, but expensive L2 verification and WASM execution run
+before those Phase 2/3/6 checks.
 
 **Phase 6's `nullifier_root` line is not implemented, and Phase 6 as written
 overstates what this phase does.** *Restated 2026-10-11 (`F-314`).* The block
@@ -1199,7 +1253,7 @@ Error terminology follows [type-system.md §4](../type-system.md):
 
 | Attack | Detection | Phase | Rejection Error Barb |
 |--------|-----------|-------|-----------------|
-| Wrong nullifier (random bytes) | Entrypoint arithmetic check fails — nf != poseidon_hash(sk_H, C) | 3.3 | `↓bad-proof` |
+| Wrong nullifier (random bytes) | NOT CHECKED — `pow_reward_v1` checks only non-zero; no code recomputes `nf == poseidon_hash(sk_H, C)` | 3.3 (gap) | — |
 | Duplicate nullifier (replay) | nf already in nullifier set | 3.2 | `↓bad-nullifier` |
 | Missing nullifier (zero bytes) | Structural check — nf == 0 | 0.4 | `↓bad-proof` |
 | Wrong reward amount | Validator compares with expected_reward(H) | 3.4 | `↓bad-proof` |
@@ -1255,7 +1309,7 @@ field is checked in the clear.
 | Block proposal         | Block that has not yet been appended onto the canonical blockchain                     |
 | P2P network           | Peer-to-peer network on which nodes communicate with each other                          |
 | Confirmation           | State achieved when a block and its contents are appended to the canonical blockchain  |
-| Anchor                 | Monero block reference providing finality for a DarkWow block                          |
+| Anchor                 | Caribina (Arweave) verified anchor proof providing finality for a DarkWow block; Monero anchor fields are not an enforced finality source |
 | Anchoring Finality     | Modular security overlay — finalized blocks cannot be reorganized                      |
 
 See [Uncle Merkle Consensus](uncle_merkle.md) for detailed specification.

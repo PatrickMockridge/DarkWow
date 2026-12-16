@@ -456,6 +456,8 @@ in the Lean4 calculus of constructions at `proofs/lean/src/DarkFi/Capability/`.
 | Attestation | — | `Composition.lean` | `attestationType` | PROVED |
 | Bridge deposit | — | `Composition.lean` | `bridgeDepositType` | PROVED |
 | Bridge withdrawal | — | `Composition.lean` | `bridgeWithdrawType` | PROVED |
+| Purse deposit | — | `Composition.lean` | `purseDepositType` | PROVED |
+| Oracle operator | — | `Composition.lean` | `oracleOperatorType` | PROVED |
 
 Each construction's `coversBarbs` proof is verified by case analysis: every
 required barb is shown to be present in the composition of its constituent
@@ -498,7 +500,7 @@ read from chain, the wallet produces a valid capability type in the calculus.
 
 ### 9.4 Lean4 Source
 
-All formal verification modules:
+Capability modules summarized here (not exhaustive; the full tree includes `Semantics/`, `Consensus/`, `Combinatorial/`, `Net/`, `Fee/`, `Circuits/`, `HAZOP/`, `Genesis/` and the remaining `Capability/` modules):
 - `proofs/lean/src/DarkFi/Capability/Types.lean` — 33 barbs, 17 primitive types (the `Barb` inductive and the `allPrimitiveTypes` list at `:266-269`; `contrib/barb_alphabet_diff.sh` reports `lean 33`). **This said "14 barbs, 13 types" until 2026-10-12 (`F-350`).**
 - `proofs/lean/src/DarkFi/Capability/Composition.lean` — composition + constructions
 - `proofs/lean/src/DarkFi/Capability/Pareto.lean` — pareto-efficiency
@@ -506,7 +508,7 @@ All formal verification modules:
 - `proofs/lean/src/DarkFi/Capability/Inversion.lean` — Authorization Inversion
 - `proofs/lean/src/DarkFi/Capability/Wallet.lean` — wallet soundness
 
-Run `lake build` in `proofs/lean/` to type-check all modules.
+Run `scripts/lean-build.sh build DarkFi Transcribed CircuitIndex` from the repository root to type-check all modules (a bare `lake build` compiles nothing and direct `lake` is not permitted).
 
 ## 10. References
 

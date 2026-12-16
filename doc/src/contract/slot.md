@@ -10,7 +10,7 @@ A **composable slot machine contract** designed like Baccarat — the core contr
 | CommitSpinV1 | `0x01` | Player commits a bet (amount, reel selection) with entropy |
 | RevealSpinV1 | `0x02` | House reveals the spin outcome from committed entropy |
 | SettleSpinV1 | `0x03` | Settle the spin — pay winner or house based on paytable |
-| CancelSpinV1 | `0x04` | Cancel a stale spin that was never revealed or settled |
+| CancelSpinV1 | `0x04` | Cancel any non-settled, non-cancelled spin (Committed or Revealed) once `current_block >= spin.settle_block`, setting `Cancelled` and paying the house take |
 
 ## Architecture: The Composability Pattern
 
@@ -25,7 +25,7 @@ Slot:         CommitSpin → RevealSpin → SettleSpin
 
 1. **Commit phase** (ZK): Player commits to bet without revealing parameters
 2. **Reveal phase**: Random outcome determined by block entropy
-3. **Settle phase** (ZK): Outcome verified, payout calculated, constrained by circuit
+3. **Settle phase**: Outcome verified, payout recomputed by the host; the ZK circuit publishes `payout` without constraining it to a paytable calculation
 
 The **COMPOSABILITY** comes from swapping game modules while keeping the core contract fixed:
 
@@ -124,7 +124,7 @@ Bonus rounds, progressive jackpots, and special features can be added as separat
    └── spin.result updated on-chain
 
 3. Settlement calculates payout
-   ├── ZK proof constrains payout calculation
+   ├── Host recomputes payout from the paytable and spin result; `settle_bet.zk` publishes `payout` without constraining it
    ├── Paytable lookup for winning combinations
    └── House edge applied
 ```
@@ -225,8 +225,11 @@ by PN transfers; the stablecoin's mint/redeem arms are currently refused
 ### Custody Model
 
 The Slot contract acts as a temporary custodian: bets are locked at commit time and
-released at settlement. Payouts are constrained by ZK circuits during settlement,
-preventing overpayment.
+released at settlement. Payouts are not constrained by the ZK circuit: `settle_bet.zk`
+publishes `payout` as a public input without constraining it to a paytable calculation.
+Overpayment is checked host-side in `settle_spin_process_instruction_v1`, which recomputes
+the paytable payout from the spin result, rejects `params.payout != computed payout`, and
+validates the promissory-note child's value commitment against the computed payout.
 
 ### Cross-Contract Validation
 
@@ -239,9 +242,11 @@ and ensure the correct bet amount is transferred.
   paytable is the host's. (This bullet said "applied in ZK during settle (cannot be manipulated)"
   until 2026-10-12, which contradicted this document's own `settle_bet.zk` section above — `F-547`.)
 - **Randomness** comes from block entropy (decentralized, unpredictable)
-- **Payouts** — `payout` is **published, not constrained**, by the circuit; a proof establishes that
-  some payout was declared against some spin id, and nothing relates the two. The "cannot overpay"
-  claim this bullet made has no instrument behind it, here or on the host.
+- **Payouts** — `payout` is **published, not constrained**, by `settle_bet.zk`; the host
+  `settle_spin_process_instruction_v1` recomputes the payout from the paytable and spin result,
+  rejects `params.payout != computed payout`, and validates the promissory-note child's
+  `value_commit` against the computed payout. Overpayment is checked host-side, not by the
+  circuit.
 
 ## File Structure
 

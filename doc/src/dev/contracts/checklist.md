@@ -6,10 +6,11 @@ The pre-deployment review checklist, derived from the twelve root causes in
 
 > **This is a human review checklist, not a set of enforced pre-commit gates.** Each item carries an
 > enforcement tag naming what actually checks it — **MECHANICAL: `script`** where a script reads the
-> property, **MANUAL** where nothing does and a reviewer must read the code. There is no CI in this
-> repository; the only check that runs on every commit is `hooks/pre-commit` (a `.zk` circuit check),
-> and the scripted items below run by hand through `scripts/run-all-tests.sh`. A `MANUAL` item is a
-> rule a person must apply, and nothing fails if they do not.
+> property, **MANUAL** where nothing does and a reviewer must read the code. CI runs three lanes
+> (`fast`, `merge`, `nightly`) in `.github/workflows/ci.yml` through `contrib/ci/run-ci-lane.sh`,
+> documented in [CI](../../dev/testing/ci.md); `hooks/pre-commit` runs the staged `.zk` circuit
+> checks, and `scripts/run-all-tests.sh` remains the gate inventory and umbrella. A `MANUAL` item
+> is a rule a person must apply, and nothing fails if they do not.
 
 > **Prerequisite**: read [safety.md](safety.md) first. This is the instrument; that is the
 > explanation of why each line exists. Each item names the root cause it defends against, so a

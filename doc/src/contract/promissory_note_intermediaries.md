@@ -48,7 +48,7 @@ For the PN contract's internal design (circuits, entrypoints, data model), see
 | Opcode | Name | Purpose | Consumers |
 |--------|------|---------|-----------|
 | 0x00 | RegisterTypeV1 | Create a new token type | None (anyone can call) |
-| 0x01 | RedeemV1 | Redeem coin → zero-value receipt | stablecoin (RedeemStableV1) |
+| 0x01 | RedeemV1 | Redeem coin → zero-value receipt | bridge (WithdrawV1 child); stablecoin's RedeemStableV1 is refused |
 | 0x02 | IssueV1 | Mint tokens of existing type | None (mint authority required) |
 | 0x03 | RevokeV1 | Destroy tokens, publish nullifiers | stablecoin (via spend hook callback) |
 | 0x04 | TransferV1 | Private token transfer | **21 contracts** (all PN child calls) |
@@ -107,11 +107,7 @@ requiring the child to reveal plaintext values. The blind seed is derived determ
 from the parent contract's state, so the child TransferV1 can compute the same blind
 and produce a matching Pedersen commitment.
 
-**Contracts that validate value_commit:** 20 of 21 PN-interacting contracts
-call `validate_child_value_commit` on their TransferV1 child calls. The single
-exception is the DEX, which validates contract_id only — its swap rate is
-determined by its own order-matching logic and the `0x04` value conservation is
-delegated to PN's TransferV1 circuit.
+**Contracts that validate value_commit:** 19 of 21 PN-interacting contracts call `validate_child_value_commit` on their TransferV1 child calls. The exceptions are the DEX (contract_id/selector 0x04 only) and the bridge (uses IssueV1/RedeemV1, no TransferV1 child).
 
 ### Issuer: Full Lifecycle Validation
 
@@ -291,9 +287,7 @@ Parses `RedeemParamsV1` from the child call data and returns the receipt commitm
 `(value_commit, token_commit)` tuple. The parent contract can inspect these to
 verify the receipt commitment's properties.
 
-The ZK circuit (`redeem.zk`) constrains `coin_value = 0` as a public input
-and exposes `coin_spend_hook` — the host verifies the ZK proof, so the parent
-does not need to independently verify the zero-value property.
+The ZK circuit (`redeem.zk`) instances `value` (metadata publishes 0) and separately constrains `value == 0` in-circuit, and exposes `coin_spend_hook` — the host verifies the ZK proof, so the parent does not need to independently verify the zero-value property.
 
 Only works for **RedeemV1 (0x01)** child calls. Call after verifying
 `child_call.data[0] == 0x01`.
@@ -315,9 +309,9 @@ know or care what the target contract does with the notification.
 2. **Token mover burns tokens** — any holder calls PN::RevokeV1. PN checks that all
    inputs share the same `spend_hook` (rejects with `SpendHookMismatch` if they differ).
 
-3. **PN dispatches callback** — when `spend_hook != 0`, PN builds a
-   `BurnSpendHookPayload` containing the nullifiers, token_commits, value_commits,
-   and user_data_encs, then calls `emit_spend_hook(target_cid, payload)`.
+   Implementation gap: `revoke_v1` compares spend_hook across inputs only when `inputs[0].spend_hook != 0`; a mixed input list whose first input has zero spend_hook is accepted. The requirement that all inputs share one spend_hook stands unmet.
+
+3. **PN dispatches callback** — when `spend_hook != 0`, PN builds a `RevokeSpendHookPayload` containing the nullifiers, token_commits, value_commits, and user_data_encs, then calls `emit_spend_hook(target_cid, payload)`.
 
 4. **Host executes callback** — the blockchain pipeline (see `execution.rs:232-239`)
    detects the `spend_hook_request` on the WASM runtime context and calls
@@ -369,21 +363,20 @@ original commitment's value; it is not the `is_notequal` gate.
 The receipt commitment's `spend_hook` is set to the issuer contract ID, making it
 **non-transferable** — only the issuer can interact with receipt commitments.
 
-The stablecoin's `RedeemStableV1` is the sole consumer of RedeemV1:
+The bridge's `WithdrawV1` is the current caller of RedeemV1 (the stablecoin's `RedeemStableV1` is refused with `CustodyModelUnavailable`):
 
-1. User requests redemption of N stablecoins
-2. `RedeemStableV1` calls `PN::RedeemV1` as a child call
-3. PN burns the stablecoin, creates a receipt commitment
-4. Stablecoin verifies the receipt via `validate_child_redeem_v1`
-5. Stablecoin releases proportional collateral: `collateral_return = (redeem_amount * total_collateral) / total_debt`
-6. Stablecoin updates `total_debt` and `total_redeemed`
+1. User requests a withdrawal
+2. `WithdrawV1` requires one `promissory_note::redeem_v1 (0x01)` child
+3. Bridge checks the child targets the configured PN contract and extracts `RedeemParamsV1`
+4. Redeemed input and receipt `spend_hook` must both equal the bridge contract id
+5. The host enforces `params.amount >= BRIDGE_CONTRACT_MIN_WITHDRAWAL`
+6. PN burns the wrapped note and creates a zero-value receipt commitment
 
 ### Redemption via Spend Hook (Burn)
 
 When a token holder directly calls `PN::RevokeV1` (0x03), the spend hook mechanism
 notifies the issuer. The issuer increments `total_redeemed` in the callback.
-This path does not release collateral — it is a pure burn. Only `RedeemStableV1`
-releases collateral.
+This path does not release collateral — it is a pure burn. No path releases collateral today: `RedeemStableV1` is refused.
 
 ### Receipt Commitments
 
@@ -433,14 +426,7 @@ All 21 PN-interacting contracts, with their current validation status.
 | 18 | **relayer_endowment** | 0x04 | Yes | Yes |
 | 19 | **subscription** | 0x04 | Yes | Yes |
 
-**Universal pattern:** All token movers use TransferV1 (0x04) exclusively for PN
-interaction, and all validate both `validate_child_contract_id` and
-`validate_child_value_commit` (the sole exception is the DEX, which validates
-contract_id only — its `0x04` value conservation is delegated to PN's
-TransferV1 circuit). None set `spend_hook` on outputs. None participate in mint/redeem — they
-only move existing tokens between participants. This is correct: TransferV1 is the
-only opcode they need. The 0x06/0x07 opcodes that labor_market and dao_escrow also
-call are child calls to Identity (0x06) and DAO-Escrow (0x07), not PN.
+**Universal pattern (with exceptions):** 18 of the 19 token movers use TransferV1 (0x04) and validate contract_id plus value_commit. The bridge instead mints/redeems via PN IssueV1 (0x02) and RedeemV1 (0x01) and validates contract_id only; the DEX validates contract_id only on its 0x04 children. None of the movers set spend_hook on outputs. `dao_escrow` and `drain_protection` also use `multisig::FinalizeV1 (0x03)` governance children; `labor_market` calls `Identity::VerifyCapabilityV1 (0x06)` and `dao_escrow::ProposeClaimV1 (0x07)` as non-PN children.
 
 ### Ecosystem Metrics
 
@@ -452,7 +438,7 @@ call are child calls to Identity (0x06) and DAO-Escrow (0x07), not PN.
 | Token movers | 19 (+ dex as OTC) |
 | Independent (no PN) | 11 |
 | Using RegisterTypeV1 (0x00) | 0 |
-| Using RedeemV1 (0x01) | 1 (stablecoin) |
+| Using RedeemV1 (0x01) | 1 (bridge) |
 | Using IssueV1 (0x02) | 1 (bridge) |
 | Using RevokeV1 (0x03) | 1 (stablecoin, via spend hook — `SpendHookCallback` 0x0B, not a child call) |
 | Using TransferV1 (0x04) | 21 |
@@ -501,25 +487,9 @@ sheet counters from on-chain config DB, computes outstanding, and enforces
 token type. This is by design — token creation is permissionless. The security boundary
 is at IssueV1 (minting tokens of an existing type requires the mint authority).
 
-**Same-block double-spend.** Execution overlays are cloned per-call (`execution.rs:147`),
-so two transactions spending the same nullifier in one block would both pass exec-phase
-checks. The merge phase (`execution.rs:296`) silently uses the last writer. A proper
-fix requires either nullifier-aware mempool deduplication or key-conflict detection
-in the overlay merge phase. This is a consensus-layer issue tracked in the execution
-engine, not a PN contract issue.
+**Same-block double-spend.** Canonical calls execute sequentially against one shared overlay (`canonical_overlay`), so an intra-block second spend of the same nullifier fails the entrypoint's `db_contains_key` check. Uncle results are merged into the canonical overlay with canonical-wins conflict removal; uncle-vs-uncle duplicate keys are rejected with `DuplicateKeyConflict`. There is no per-call diff merge for canonical calls or silent last-writer resolution.
 
-**Bridge deposit verification.** The bridge's WithdrawV1 ZK circuit
-(`withdraw.zk:46`) constrains `merkle_root_val` as a public input, proving the
-deposit leaf exists in a Merkle tree. However, the on-chain entrypoint
-(`entrypoint.rs:797-799`) assigns `_deposits_db` (underscore = unused) — deposit
-existence in the bridge's on-chain tree is not independently verified. The comment
-acknowledges this: "In production, we would verify the merkle proof here."
-Additionally, the metadata function (`withdraw_get_metadata`, line 304-306) provides
-4 public inputs (nullifier, deposit_leaf, derived_recipient, token_minimum) while the
-ZK circuit exposes 5 (`constrain_instance` calls at lines 28, 39, 46, 50, 57) —
-the `merkle_root_val` from circuit line 46 may not be wired through host verification.
-For a future upgrade, the bridge should: (a) ensure `merkle_root_val` is part of the
-metadata public inputs, and (b) verify it against the stored deposit tree root on-chain.
+**Bridge deposit verification.** Current bridge-core has no Merkle/deposit-tree instance in `withdraw.zk`: it instances `computed_nullifier`, `derived_recipient`, `tx_binding`, `tx_nonce`, matching `withdraw_get_metadata`, which publishes `nullifier`, `derived_recipient`, `tx_binding`, `tx_nonce` (zero nonce). The wrapped PN is burned by the child `promissory_note::redeem_v1` call, and the anti-dust floor is host-enforced via `BRIDGE_CONTRACT_MIN_WITHDRAWAL`. `WithdrawV1` does not query the bridge `deposits` record tree; external-deposit verification remains fail-closed under `OBL-C21` (the `deposits` tree holds plain `commitment -> record` entries, not a Merkle tree).
 
 ## See Also
 

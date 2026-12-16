@@ -9,14 +9,8 @@ The Identity contract is the **Object Capability (O-Cap) authorization layer** f
 ```
 src/contract/identity/
 ├── proof/
-│   ├── issue_credential_v1.zk
-│   ├── create_claim_v1.zk
-│   ├── create_claim_v1_l1.zk
-│   ├── create_claim_v1_l1_v2.zk
-│   ├── create_claim_v1_multi.zk
-│   ├── create_claim_v1_ratio.zk
-│   ├── create_claim_v1_dag.zk
-│   └── verify_capability_v1.zk
+│   ├── issue_credential.zk
+│   └── verify_capability.zk
 ├── src/
 │   ├── client/mod.rs
 │   ├── entrypoint.rs

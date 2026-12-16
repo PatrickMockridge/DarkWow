@@ -29,10 +29,10 @@ Collateralization ratio checks and governance reports read these DB keys directl
 
 The DarkWow stablecoin is a privacy-preserving collateralized stablecoin that supports:
 
-- **Multi-collateral**: XMR, DRKW, and ETH (via bridge) as collateral
+- **Multi-collateral**: XMR, DRKW, and ETH (via bridge) as collateral (design-only; see §Multi-Collateral Support)
 - **Configurable models**: PooledDebt, Liquity, Fractional, or IndividualCDP
 - **Hot/Cold separation**: Cheap user operations, precise governance
-- **Dead man switch**: Emergency shutdown if executive authority unresponsive
+- **Dead man switch**: Emergency shutdown if executive authority unresponsive (not implemented; see §Dead Man Switch)
 - **ZK privacy for positions**: individual positions, their amounts and their holders are commitments — hidden. The *aggregate* figures are not: a governance report carries `total_collateral`, `total_debt`, `total_redeemed` and `outstanding` as plaintext `u64`s in its call data, which is public, because the host has to compare them against the config DB before the report means anything. "All amounts hidden" was never true of that path; the individual positions it is true of are a different thing from the totals the contract tracks for its solvency rule.
 
 ## Architecture
@@ -101,7 +101,7 @@ The stablecoin is the **sole issuer** in the Promissory Note ecosystem. It creat
 | Phase | PN Opcode | Stablecoin Operation | Status |
 |-------|-----------|---------------------|--------|
 | **Mint** | TransferV1 (0x04) | `MintStableV1` — **refused** (custody model unavailable) | Disabled |
-| **Transfer** | TransferV1 (0x04) | All collateral movements, repayments, liquidations | Implemented |
+| **Transfer** | TransferV1 (0x04) | `RemoveCollateralV1` and `RepayStableV1` remain reachable (each requires a `TransferV1` child); `OpenPositionV1`, `AddCollateralV1`, `MintStableV1` and `LiquidateV1` are **refused** (`CustodyModelUnavailable`) | Partly implemented |
 | **Burn** | RevokeV1 (0x03) | `PN::RevokeV1` — direct burn with spend_hook callback | Implemented |
 | **Redeem** | RedeemV1 (0x01) | `RedeemStableV1` — **refused**; the pool does not custody collateral | Disabled |
 
@@ -232,16 +232,7 @@ All **10** circuits compiled to `.zk.bin`:
 
 ## Multi-Collateral Support
 
-Collateral types and risk parameters:
-
-| Asset | Haircut | Liquidation Threshold | Max Debt Share |
-|-------|---------|---------------------|----------------|
-| ETH | 2% | 125% | 50% |
-| XMR | 1% | 130% | 30% |
-| DRKW | 0% | 150% | 100% |
-
-**Haircut**: Value discount applied before collateral calculation
-**Max debt share**: Maximum % of total debt this collateral can back
+Not implemented in the pooled-debt code: `InitializeParams.collateral_params` is decoded but never stored or read, and no handler uses per-asset parameters. Risk checks use only the global config values (`min_collateralization_ratio`, `liquidation_threshold`), whose fallback constants are `CDP_MIN_COLLATERALIZATION_RATIO` = 15000 and `CDP_LIQUIDATION_THRESHOLD` = 13000; `MAX_DEBT_SHARE_PER_COLLATERAL` (5000) and `ETH_HAIRCUT`/`XMR_HAIRCUT`/`DRK_HAIRCUT` are defined in `lib.rs` but unused. The ETH/XMR/DRKW table is design-only.
 
 ## Hot/Cold Circuit Separation
 
@@ -273,17 +264,7 @@ Cold operations are for monthly governance reporting and precise interest calcul
 
 ## Dead Man Switch
 
-Emergency shutdown mechanism if executive authority becomes unresponsive:
-
-| Setting | Default | Description |
-|---------|---------|-------------|
-| `enabled` | false | Opt-in safety feature |
-| `timeout_blocks` | 43200 | ~30 days at 1 block/min |
-
-**Trigger actions:**
-- `LiquidateAll`: Emergency settlement at current prices
-- `DisableMinting`: No new debt, positions remain
-- `EnableFreeWithdrawals`: Users can exit without ratio checks
+Not implemented. `InitializeParams.dead_man_switch` is decoded but never stored or read, and no endpoint performs `LiquidateAll`, `DisableMinting`, or `EnableFreeWithdrawals`. The fallback init sets `timeout_blocks` to 0, and `DEAD_MAN_DEFAULT_TIMEOUT`/`DEAD_MAN_DEFAULT_ENABLED` are unused constants.
 
 ## Price Feed
 
@@ -327,14 +308,14 @@ The bridge provides multi-collateral support:
 
 2. **Deployment wallet = DAO multisig**
    - Deployer wallet should be a DAO multisig, not an individual
-   - Dead man switch is backup — primary governance is the DAO
+   - Dead man switch is not implemented; primary governance is the DAO
    - All executive actions via DAO voting
 
 3. **Initial parameters via governance**
    - Minimum collateralization ratio
    - Liquidation thresholds
    - PI controller settings
-   - Dead man switch configuration
+   - Dead man switch configuration (not implemented)
 
 ### Staking Integration (External)
 
@@ -342,7 +323,7 @@ Staking tokens to the stablecoin for governance weight is configured at the **DA
 
 ### DrainProtection (Optional)
 
-- **Dead man switch is the minimum** (already in contract)
+- **Dead man switch is not implemented** (`InitializeParams.dead_man_switch` is decoded but never stored or read)
 - Deployers can add [DrainProtection](./drain_protection.md) as an additional layer
 - 8 best practices available but not required
 - Your governance structure determines which practices make sense
@@ -354,7 +335,7 @@ Staking tokens to the stablecoin for governance weight is configured at the **DA
 | Collateral types | Contract deployment |
 | Model selection | Contract deployment |
 | Interest rates | DAO governance |
-| Emergency shutdown | Dead man switch (contract) + DAO |
+| Emergency shutdown | Dead man switch (not implemented) + DAO |
 | Staking for governance | DAO organization |
 | Executive actions | DAO multisig |
 

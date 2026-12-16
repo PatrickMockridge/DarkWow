@@ -77,7 +77,7 @@ deterministic. The merkle proof verification SHALL be a pure function.
 | `seed_hash` | 32 bytes (RandomX VM key) | `RandomXKey` | Length=32, non-zero |
 | `aux_hash` (job ID) | 32 bytes (blake3 of template) | `JobId` | Non-zero, registered in job table |
 | `monero::Block` | Variable (consensus-encoded) | `monero::Block` | Consensus-decode succeeds |
-| `MerkleProof` | branch: Vec<32B>, path: u32 | `MerkleProof` | Branch length < 32, path non-zero |
+| `MerkleProof` | branch: Vec<32B>, path: u32 | `MerkleProof` | Branch length < 32 (`MerkleProof::try_construct`); no non-zero path requirement. Both the coinbase Merkle proof and the aux-chain merge-mining proof additionally require `check_coinbase_path()` — `path_bitmap == 0` (coinbase/aux job is the leftmost leaf) |
 | `coinbase_tx` | Variable (prefix + extra) | `FixedByteArray` | Extra field contains MM tag |
 | `FixedByteArray` | ≤60 bytes | Validated at construction | Exact length match |
 | `PowData` | Monero-specific struct | `PowSource::Monero(MoneroPowData)` | All fields non-default |
@@ -101,9 +101,9 @@ PowSource::Monero(MoneroPowData {
     header: BlockHeader,              // Monero block header
     randomx_key: FixedByteArray,      // RandomX VM key
     transaction_count: u16,           // Monero tx count
-    merkle_root: MoneroHash,          // Monero tx merkle root
+    merkle_root: monero::Hash,        // Monero tx merkle root
     coinbase_merkle_proof: MerkleProof, // Proof coinbase is in tx tree
-    coinbase_tx_hasher: KeccakState,  // Incomplete Keccak state
+    coinbase_tx_hasher: Keccak,       // Incomplete Keccak state (tiny_keccak::Keccak)
     coinbase_tx_extra: RawExtraField, // Coinbase extra field
     aux_chain_merkle_proof: MerkleProof, // Proof aux_hash is in aux chain
 })
@@ -124,12 +124,19 @@ DarkWow implements three RPC methods as the aux chain server.
 
 ```
 Request:  {"method": "merge_mining_get_chain_id", "params": []}
-Response: {"result": "<chain_id_hex>"}
+Response: {"result": {"chain_id": "<hex>"}}
 ```
 
 The chain ID SHALL be the blake3 hash of the genesis block. It identifies
 the DarkWow chain to P2Pool and SHALL be consistent across all nodes on
 the same network.
+
+**Current implementation differs.** `mm_get_chain_id` computes
+`blake3(genesis_hash || "testnet" || 0u32.to_le_bytes())` (`bin/dwowd/src/rpc/mm_rpc.rs:129-149`)
+and returns `{"result": {"chain_id": "<hex>"}}`, not the blake3 hash of the
+genesis block alone. The sibling document [Monero Merge Mining](../monero-merge-mining.md)
+documents the same code formula. The requirement above is not met by current code;
+this is recorded as a gap rather than resolved by rewriting the requirement.
 
 ### 3.2 mm_get_aux_block — Template Request
 
@@ -143,8 +150,7 @@ Request:  {"method": "merge_mining_get_aux_block", "params": {
 Response: {"result": {
     "aux_blob": "",          // Always empty
     "aux_diff": <u64>,       // DarkWow difficulty target
-    "aux_hash": "<hex>",     // Job ID = blake3(prev || height || merkle || ts)
-    "job_id": "<hex>"        // Same as aux_hash
+    "aux_hash": "<hex>"      // Generated job ID = blake3(prev || height || merkle || ts)
 }}
 ```
 
@@ -153,17 +159,25 @@ Duplicate requests with the same `aux_hash` SHALL return an empty response
 (p2pool re-polls with the same block hash). The `job_id` SHALL be
 deterministic — recomputable from template contents.
 
+**Current code does not meet the duplicate-suppression requirement.**
+`mm_get_aux_block` converts the incoming `aux_hash` to `aux_job_id` and checks
+`mm_jobs.contains_key(&aux_job_id)` (`bin/dwowd/src/rpc/mm_rpc.rs:175-197`), but
+the table insert stores the generated template `job_id`
+(`mm_rpc.rs:338-345,365-366`), not `aux_job_id`. A repeat request with the same
+incoming `aux_hash` therefore does not find a stored entry. The requirement stands;
+the storage key or protocol must be fixed.
+
 ### 3.3 mm_submit_solution — Solution Submission
 
 ```
-Request:  {"method": "merge_mining_submit_solution", "params": [
-    "<job_id>",        // hex-encoded blake3 job ID
-    "<aux_blob>",      // hex-encoded aux blob (must be empty)
-    "<blob>",          // hex-encoded serialized Monero block
-    ["<h1>","<h2>"],   // merkle proof: array of 32-byte hex hashes
-    <path>,            // merkle path bitmap (u32)
-    "<seed_hash>"      // RandomX VM key (hex)
-]}
+Request:  {"method": "merge_mining_submit_solution", "params": {
+    "aux_hash": "<hex job id>",
+    "aux_blob": "<empty hex>",
+    "blob": "<hex Monero block>",
+    "merkle_proof": ["<hex32>", ...],
+    "path": <u32>,
+    "seed_hash": "<hex32>"
+}}
 Response: {"result": {"status": "accepted"}}
                        {"status": "rejected"}
                        {"status": "stale"}
@@ -201,16 +215,18 @@ includes:
 - Plaintext coinbase (PoWRewardV1 call — no ZK proof)
 - Selected mempool transactions (fee-descending, gas-capped)
 - Uncle blocks from competing block storage
-- Complete Merkle roots (transactions, commitment, nullifier)
+- Transaction `merkle_root` (computed over the template transactions, before coinbase insertion) and `uncles`; `LinearBlockTemplate` has no commitment, nullifier or uncle-root fields
 
 ### 4.2 Caching
 
-The template SHALL be cached in `MiningState.current_linear_template` for
-block reconstruction during submission. The template cache SHALL be
-invalidated and regenerated when:
-- A new block is accepted (height changes)
-- The mempool changes significantly (tx selected or evicted)
-- A new competing block arrives (uncle merkle root changes)
+The template is cached in `MiningState.active_template: Mutex<Option<ActiveTemplate>>`
+(`bin/dwowd/src/lib.rs:228-280`), where `ActiveTemplate` holds the template, its
+height, `recipient_config`, and publication `generation`. It is written only via
+`MiningState::store_template` (`lib.rs:317-341`), which increments
+`template_generation` and replaces the value atomically to prevent torn reads.
+The active template is replaced when a new template is published — stratum login,
+`mm_get_aux_block`, and post-accept template regeneration in the submit paths. It
+is not explicitly invalidated on mempool changes or competing-block arrival.
 
 ### 4.3 Versioning
 
@@ -232,6 +248,15 @@ Competing blocks SHALL NOT be consumed before template generation. The
 validate-then-mutate pattern SHALL apply: `generate_linear_block_template()`
 (which includes plaintext coinbase construction) SHALL succeed before
 `take_competing_blocks()` is called (HAZID findings #4, #5 fix).
+
+**Current code does not meet this ordering.** Both template paths — stratum login
+(`bin/dwowd/src/rpc/stratum.rs:193-225`) and `mm_get_aux_block`
+(`bin/dwowd/src/rpc/mm_rpc.rs:293-330`) — call `take_competing_blocks(latest_height)`
+before generating the template, because the uncle set is an input to template
+construction. On generation failure they restore the taken blocks at the height the
+take used via `restore_competing_blocks(take_height, ...)`
+(`src/linear/src/chain_state.rs:945-948`, OBL-C42). The no-loss requirement is met
+by take-then-restore; generate-before-take remains unmet.
 
 ## 5. Block Reconstruction
 
@@ -255,19 +280,24 @@ as follows:
    Merkle tree (NOT Monero's Keccak tree hash — the two chains use
    different hash functions).
 
-5. **Uncle merkle root**: From the template's pre-computed uncle merkle tree.
+5. **Header roots**: `uncle_merkle_root`, `commitment_merkle_root` and `nullifier_root` are hardcoded to `[0u8; 32]`; `LinearBlockTemplate` carries no uncle-root, commitment-root or nullifier-root field.
 
 ### 5.2 PoW Verification
 
 Merge-mined blocks SHALL skip native RandomX PoW verification (Stage 1
-in `accept_block()`). The Monero PoW is implicitly verified by:
+in `accept_block()`). The Monero-side receipts are:
 
-1. The Monero merkle proof — the aux_hash (job ID) is proven to be a leaf
-   in the Monero coinbase's merkle tree.
-2. The Monero block header — the merkle root embedded in the coinbase tx_extra
-   is proven to be the root of the Monero transaction merkle tree.
-3. The Monero consensus — the Monero block's own PoW (RandomX over the Monero
-   block header) is verified by the Monero network.
+1. The aux-chain Merkle proof — `extract_aux_merkle_root` reads the
+   `MergeMining` aux Merkle root from the coinbase `tx_extra`, and
+   `aux_chain_merkle_proof` proves the job ID/aux hash is a leaf under that
+   root; it must also be the leftmost path (`check_coinbase_path()`,
+   `path_bitmap == 0`).
+2. The coinbase Merkle proof — `is_coinbase_valid_merkle_root()` computes the
+   coinbase transaction hash and proves it is the leftmost leaf of the Monero
+   block's transaction Merkle tree rooted at `MoneroPowData.merkle_root`.
+3. The Monero consensus — the Monero block's own header PoW (RandomX over the
+   Monero block header) is not checked locally; admission asks `monerod` when
+   `monerod_url` is configured (see below).
 
 These three checks do **not** provide equivalent security to native RandomX
 verification. `src/linear/src/validation.rs:97-110` records what they establish: the
@@ -283,14 +313,16 @@ node-local and never consensus.
 ### 5.3 Block Acceptance
 
 After reconstruction, the block SHALL enter the standard acceptance path
-(`accept_block()`), which first applies the Monero admission policy above (refuse when
-no `monerod_url` is configured and the unverified opt-out is not set), then performs:
+(`accept_block()`), which performs, in this order:
 - Phase 0: Structural validation (coinbase at transactions[0])
+- Genesis pin (height 1) and uncle checks
 - Proof of token balance (mass balance equation)
-- Stage 2 PoW: Target matches consensus (declared target == expected)
+- Stage-1 PoW: native RandomX hash/target, or for merge-mined blocks the Monero coinbase proof, aux binding, and node-local `monerod` admission policy (refuse when no `monerod_url` is configured and the unverified opt-out is not set)
 - L2 witness verification (ZK proofs + signatures for non-coinbase txs)
-- WASM execution (pow_reward_v1, cumulative supply chain)
-- Overlay aggregation + atomic commit
+- Host reward/pin/note bindings
+- Reorg detection (`detect_reorg`)
+- WASM execution (`execute_block`: pow_reward_v1, cumulative supply chain)
+- `connect_block`: height/duplicate guard, `check_block_header` (Stage-2 target, previous and merkle validation), timestamp check, finality conflict, uncle split/maturity/nullifier reconciliation/replay, and atomic commit
 
 The block SHALL then be broadcast to P2P peers via `broadcast_block()`.
 
@@ -390,7 +422,7 @@ The interface is JSON-RPC (`bin/dwowd/src/rpc/mm_rpc.rs:94-96`); there is no C A
 
 | Method | Purpose |
 |--------|---------|
-| `merge_mining_get_chain_id` | Chain id (blake3 of genesis) |
+| `merge_mining_get_chain_id` | Chain id (current code: `blake3(genesis_hash \|\| "testnet" \|\| 0u32.to_le_bytes())`, §3.1 requirement differs) |
 | `merge_mining_get_aux_block` | Request a template for the given aux hash; the response carries `aux_hash` (job id) and the template |
 | `merge_mining_submit_solution` | Submit a solved solution; returns `{"status": "accepted"|"rejected"|"stale"}` |
 

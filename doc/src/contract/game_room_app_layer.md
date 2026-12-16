@@ -35,6 +35,14 @@ App developers build game logic on top of the Game Room contract. The contract h
 
 ## SDK Usage
 
+**Status: not ABI-compatible.** `GameRoomClient`'s convenience builders serialize the SDK
+parameter structs in `dwow_sdk::game_room::types`, which lack fields required by the
+contract's `ParamsV1` decoders (for example, `ClaimParamsV1` requires `payout_amount`,
+`proof`, and `nonce` and has a 140-byte decode minimum; `CreateRoomParamsV1` requires
+`block_height`, `instance_seed`, and per-field entropy parameters). The documented calls below
+do not match the on-chain ABI and will not decode against the contract until the client is
+synchronized.
+
 ### Initialize Client
 
 ```rust
@@ -54,9 +62,11 @@ let client = GameRoomClient::new(
 ### Create Room
 
 ```rust
-// Room owner creates room. There is no RoomConfig builder: the parameters are
-// passed directly to create_room (owner, asset_id, min_stake, max_stake,
-// entropy_mode, nonce), and the call is built synchronously.
+// Room owner creates room. RoomConfig has a builder in dwow_sdk::game_room
+// (RoomConfig::new, with_confirmation_depth, with_entropy_contributions,
+// with_max_players), but GameRoomClient::create_room does not take it: the
+// convenience method takes (owner, asset_id, min_stake, max_stake, entropy_mode,
+// nonce) and constructs CreateRoomParams with default settings.
 let call = client.create_room(
     owner_pubkey,
     asset_id,
@@ -84,32 +94,32 @@ send_to_channel(channel_id, tx)?;
 
 ```rust
 // Player places bet
-let bet_id = client.place_bet(
+let call = client.place_bet(
     room_id,
     amount,
     BetType::Ante,  // or Bet, Blind, etc.
     nonce,          // for commitment
-)?;
-send_to_channel(channel_id, bet_id)?;
+);
+send_to_channel(channel_id, call)?;
 ```
 
 ### Respond to Bet (Raise/Call)
 
 ```rust
 // Opponent raises
-let raise_id = client.raise(room_id, amount, nonce)?;
-send_to_channel(channel_id, raise_id)?;
+let call = client.raise(room_id, amount, nonce);
+send_to_channel(channel_id, call)?;
 
 // Opponent calls
-let call_id = client.call(room_id, nonce)?;
-send_to_channel(channel_id, call_id)?;
+let call = client.call(room_id, nonce);
+send_to_channel(channel_id, call)?;
 ```
 
 ### Fold
 
 ```rust
 // Player folds
-let tx = client.fold(room_id)?;
+let tx = client.fold(room_id);
 send_to_channel(channel_id, tx)?;
 ```
 
@@ -134,7 +144,7 @@ send_to_channel(channel_id, tx)?;
 
 ```rust
 // After betting round ends
-let tx = client.close_pot(room_id, pot_id)?;
+let tx = client.close_pot(room_id, pot_id);
 send_to_channel(channel_id, tx)?;
 ```
 
@@ -148,7 +158,7 @@ let winners = vec![
 ];
 
 // Owner settles pot
-let tx = client.settle_pot(room_id, pot_id, winners, dao_signature)?;
+let tx = client.settle_pot(room_id, pot_id, winners, dao_signature);
 send_to_channel(channel_id, tx)?;
 ```
 
@@ -159,6 +169,11 @@ send_to_channel(channel_id, tx)?;
 // takes only the room and the pot; the call is built synchronously.
 let call = client.claim(room_id, pot_id);
 send_to_channel(channel_id, call)?;
+
+// Note: as with the other convenience methods above, `client.claim` constructs a
+// `ContractCall` from SDK `ClaimParams` (`room_id`, `pot_id`, `winner`), which
+// lacks the `payout_amount`, `proof`, and `nonce` fields required by the
+// contract's `ClaimParamsV1`; this call does not match the on-chain ABI.
 
 // There is no `get_account`: a balance is read from chain state by the caller,
 // not by GameRoomClient.

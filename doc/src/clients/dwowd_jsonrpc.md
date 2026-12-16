@@ -1,9 +1,11 @@
 # dwowd JSON-RPC API
 
-dwowd exposes a JSON-RPC 2.0 API over HTTP. All methods use `POST` with
-`Content-Type: application/json`. The default RPC port depends on network:
+dwowd exposes a JSON-RPC 2.0 API over raw TCP using JSON lines by default.
+`rpc_listen` defaults to `tcp://127.0.0.1:31345` on testnet (28345 devnet);
+HTTP `POST` with `Content-Type: application/json` is used only when the listen
+URL uses the `http+tcp://` scheme. The default RPC port depends on network:
 
-**Scope:** this page documents the main HTTP JSON-RPC surface. dwowd also
+**Scope:** this page documents the main JSON-RPC surface. dwowd also
 serves two protocol-specific endpoints on the same port family: a **Stratum
 server** for miner login/submit and a **merge-mining server** — both listed
 at the end of this page.
@@ -43,7 +45,7 @@ Returns the current proof-of-work target.
 
 ```json
 // --> {"jsonrpc": "2.0", "method": "blockchain.get_target", "params": [], "id": 1}
-// <-- {"jsonrpc": "2.0", "result": 4294967295, "id": 1}
+// <-- {"jsonrpc": "2.0", "result": {"target": "4294967295"}, "id": 1}
 ```
 
 ### blockchain.get_height
@@ -52,16 +54,17 @@ Returns the current blockchain height (number of mined blocks).
 
 ```json
 // --> {"jsonrpc": "2.0", "method": "blockchain.get_height", "params": [], "id": 1}
-// <-- {"jsonrpc": "2.0", "result": 15234, "id": 1}
+// <-- {"jsonrpc": "2.0", "result": {"height": "15234"}, "id": 1}
 ```
 
 ### blockchain.last_confirmed_block
 
-Returns the most recently confirmed block hash and header data.
+Returns `[height, merkle_root_hex]` for the most recently confirmed block, with
+the height encoded as a string.
 
 ```json
 // --> {"jsonrpc": "2.0", "method": "blockchain.last_confirmed_block", "params": [], "id": 1}
-// <-- {"jsonrpc": "2.0", "result": {"hash": "...", "header": {...}}, "id": 1}
+// <-- {"jsonrpc": "2.0", "result": ["15234", "<merkle_root_hex>"], "id": 1}
 ```
 
 ### blockchain.get_block_linear
@@ -70,16 +73,20 @@ Returns a block by height in the linear (Uncle Merkle) chain.
 
 ```json
 // --> {"jsonrpc": "2.0", "method": "blockchain.get_block_linear", "params": [15200], "id": 1}
-// <-- {"jsonrpc": "2.0", "result": {"block": "base64..."}, "id": 1}
+// <-- {"jsonrpc": "2.0", "result": "{\"header\":{...},\"transactions\":[...]}", "id": 1}
 ```
 
 ### blockchain.get_contract_state_linear
 
-Returns the state tree for a contract at a given block height.
+Returns stored contract data (the WASM blob) for a base58-encoded 33-byte contract
+id. A second string argument is accepted but its value is ignored: when present
+the result is a base64 string of the contract data, otherwise an object with
+`contract_id`, `data` (base64) and `exists`. No block height is read; the lookup
+is `get_contract_data(contract_id)`.
 
 ```json
-// --> {"jsonrpc": "2.0", "method": "blockchain.get_contract_state_linear", "params": ["contract_id_hex", 15200], "id": 1}
-// <-- {"jsonrpc": "2.0", "result": {"state": [...]}, "id": 1}
+// --> {"jsonrpc": "2.0", "method": "blockchain.get_contract_state_linear", "params": ["<base58_contract_id>"], "id": 1}
+// <-- {"jsonrpc": "2.0", "result": {"contract_id": "<base58_contract_id>", "data": "base64...", "exists": true}, "id": 1}
 ```
 
 ### blockchain.get_cumulative_supply
@@ -88,37 +95,36 @@ Returns the cumulative commitment supply at the current height. Used for supply 
 
 ```json
 // --> {"jsonrpc": "2.0", "method": "blockchain.get_cumulative_supply", "params": [], "id": 1}
-// <-- {"jsonrpc": "2.0", "result": {"supply": 10500000000000}, "id": 1}
+// <-- {"jsonrpc": "2.0", "result": {"height": "15234", "total_supply": 10500000000000, "cumulative_value_commit": "base64...", "cumulative_blind": "base64..."}, "id": 1}
 ```
 
 ### blockchain.subscribe_blocks
 
-Subscribes to new block notifications via pub-sub. Notifications are sent
-as JSON-RPC notifications (no `id` field).
+Registers a subscription using subscriber method `blockchain.subscribe_blocks`;
+no initial reply is written. No block notification producer is currently wired,
+so no notifications are emitted.
 
 ```json
 // --> {"jsonrpc": "2.0", "method": "blockchain.subscribe_blocks", "params": [], "id": 1}
-// <-- {"jsonrpc": "2.0", "result": true, "id": 1}
-// ... later, as blocks arrive:
-// <-- {"jsonrpc": "2.0", "method": "blockchain.new_block", "params": {"block": "base64..."}}
 ```
 
 ### blockchain.lookup_zkas
 
-Looks up the ZKAS binary for a given contract and circuit namespace.
+Stub. Takes one string parameter (`[contract_id]`) and always returns an empty
+array; ZK binaries are embedded client-side in the wallet.
 
 ```json
-// --> {"jsonrpc": "2.0", "method": "blockchain.lookup_zkas", "params": ["contract_id_hex", "native_token"], "id": 1}
-// <-- {"jsonrpc": "2.0", "result": {"zkbin": "base64..."}, "id": 1}
+// --> {"jsonrpc": "2.0", "method": "blockchain.lookup_zkas", "params": ["<contract_id>"], "id": 1}
+// <-- {"jsonrpc": "2.0", "result": [], "id": 1}
 ```
 
 ### blockchain.get_tx
 
-Returns transaction data by transaction hash.
+Stub. Returns `null`; transaction lookup by hash is not implemented.
 
 ```json
 // --> {"jsonrpc": "2.0", "method": "blockchain.get_tx", "params": ["tx_hash_hex"], "id": 1}
-// <-- {"jsonrpc": "2.0", "result": {"tx": "base64..."}, "id": 1}
+// <-- {"jsonrpc": "2.0", "result": null, "id": 1}
 ```
 
 ---
@@ -136,8 +142,9 @@ Submits a linear-chain transaction for inclusion in the next block.
 
 ### tx.simulate
 
-Simulates a transaction against the current chain state. Returns `true` if
-all ZK proofs verify and state transitions are valid. The transaction is not
+Performs structural validation only: decodes the base64/JSON transaction and
+returns `false` for a coinbase or empty transaction, otherwise `true`. It does
+not verify ZK proofs or execute state transitions, and the transaction is not
 included in a block.
 
 ```json
@@ -160,21 +167,26 @@ Calculates the recommended transaction fee based on recent block fee data.
 
 ### contract.invoke
 
-Invokes a smart contract function.
+Builds calldata for a smart contract function; it does not broadcast a
+transaction. Params are an object with `contract_id`, `function`, optional
+`params` and `dry_run`. The response wraps `result` (`selector`, `calldata_len`,
+`calldata`, `message`) with `contract_id`, `function`, `transaction_id: null`
+and `status` (`"simulated"` or `"not_broadcast"`).
 
 ```json
-// --> {"jsonrpc": "2.0", "method": "contract.invoke", "params": [{"contract": "contract_id_hex", "func_code": 3, "data": "base64..."}], "id": 1}
-// <-- {"jsonrpc": "2.0", "result": {"output": "base64..."}, "id": 1}
+// --> {"jsonrpc": "2.0", "method": "contract.invoke", "params": {"contract_id": "dao_escrow", "function": "InitializeV1", "params": {}, "dry_run": true}, "id": 1}
+// <-- {"jsonrpc": "2.0", "result": {"contract_id": "dao_escrow", "function": "InitializeV1", "result": {"selector": 0, "calldata_len": 1, "calldata": "<base64_calldata>", "message": "Dry run complete - no transaction broadcast"}, "transaction_id": null, "status": "simulated"}, "id": 1}
 ```
 
 ### contract.deploy
 
 Deploys a new smart contract. Available only in `darkwow-devnet` mode.
-Requires the Deployooor contract to be present in genesis.
+Requires `wasm` (base64) and `contract_id` (base58); it writes the WASM blob to
+the store directly and returns `contract_id`, `wasm_size` and `status`.
 
 ```json
-// --> {"jsonrpc": "2.0", "method": "contract.deploy", "params": [{"wasm": "base64..."}], "id": 1}
-// <-- {"jsonrpc": "2.0", "result": {"status": "deployed"}, "id": 1}
+// --> {"jsonrpc": "2.0", "method": "contract.deploy", "params": {"wasm": "base64...", "contract_id": "<base58_contract_id>"}, "id": 1}
+// <-- {"jsonrpc": "2.0", "result": {"contract_id": "<base58_contract_id>", "wasm_size": 12345, "status": "deployed"}, "id": 1}
 ```
 
 ---
@@ -183,13 +195,16 @@ Requires the Deployooor contract to be present in genesis.
 
 ### miner.mine_linear
 
-Mines a block using the linear (Uncle Merkle) consensus. Primarily used for
-local devnet testing. On public testnet, mining is handled via the Stratum
-protocol (see [Stratum Protocol](../arch/consensus/stratum.md)).
+Mines a block using the linear (Uncle Merkle) consensus. Available only in
+localnet mode (`mining_easy`) when the node is `CaughtUp`. Takes
+`[recipient_base58, reward_value]`; the caller's recipient and reward are
+ignored (the node mines to its declared key and schedule reward). On public
+testnet, mining is handled via the Stratum protocol (see
+[Stratum Protocol](../arch/consensus/stratum.md)).
 
 ```json
-// --> {"jsonrpc": "2.0", "method": "miner.mine_linear", "params": [], "id": 1}
-// <-- {"jsonrpc": "2.0", "result": "blockHash...", "id": 1}
+// --> {"jsonrpc": "2.0", "method": "miner.mine_linear", "params": ["<recipient_base58>", 0], "id": 1}
+// <-- {"jsonrpc": "2.0", "result": {"block_hash": "<hex>", "height": "15235"}, "id": 1}
 ```
 
 ---
@@ -223,7 +238,8 @@ The management API runs on a separate RPC port (default: 28346 for devnet,
 
 ### dnet.switch
 
-Enables or disables the P2P network.
+Enables or disables dnet network-debug events (`p2p.dnet_enable`/`dnet_disable`);
+it does not start or stop the P2P network.
 
 ```json
 // --> {"jsonrpc": "2.0", "method": "dnet.switch", "params": [true], "id": 1}
@@ -232,20 +248,29 @@ Enables or disables the P2P network.
 
 ### dnet.subscribe_events
 
-Subscribes to P2P network events (peer connections, disconnections, messages).
+Registers a subscription using subscriber method `dnet.subscribe_events`; no
+initial reply is written.
 
 ```json
 // --> {"jsonrpc": "2.0", "method": "dnet.subscribe_events", "params": [], "id": 1}
-// <-- {"jsonrpc": "2.0", "result": true, "id": 1}
+```
+
+### p2p.get_info
+
+Returns P2P channel and outbound-slot information.
+
+```json
+// --> {"jsonrpc": "2.0", "method": "p2p.get_info", "params": [], "id": 1}
+// <-- {"jsonrpc": "2.0", "result": {"channels": [...], "outbound_slots": [...]}, "id": 1}
 ```
 
 ### accounts.show
 
-Displays account information for all managed accounts.
+Displays the node's single declared account.
 
 ```json
 // --> {"jsonrpc": "2.0", "method": "accounts.show", "params": [], "id": 1}
-// <-- {"jsonrpc": "2.0", "result": [{"name": "...", "address": "..."}], "id": 1}
+// <-- {"jsonrpc": "2.0", "result": {"address": "...", "public": "<hex>"}, "id": 1}
 ```
 
 ---

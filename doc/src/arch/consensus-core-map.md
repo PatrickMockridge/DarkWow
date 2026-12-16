@@ -29,8 +29,8 @@ state.
   store whose `markSpent` is faithful — and stops there.
 * `Capability/NativeToken.lean` and `Capability/Exercise.lean` each model *one rule* about a coinbase:
   its maturity, and single-use consumption.
-* `SupplyChain.lean` proves the cumulative-supply induction, for **any** schedule, which is why the
-  register records the schedule's own non-increase as *checked over a range, not proved* (`OBL-C5`).
+* `SupplyChain.lean` proves the cumulative-supply induction, for **any** schedule; the schedule's
+  own non-increase is proved separately by `Emission.reward_nonincreasing` (`OBL-C5` settled).
 * `Semantics/Ledger.lean` proves that pairwise-disjoint calls commute, while saying nothing about what a
   call's write set *is* — and `OBL-C100` is the row that finding created.
 
@@ -257,9 +257,7 @@ a component" was supposed to mean, and it was right.
    header rules. But the coinbase's own consistency check in `validation.rs` turned out to belong to a
    mechanism with working structure elsewhere — so "the rest of validity" is not one surface but at least
    two, and the second is the reward path.
-5. **The supply chain** is already modelled. What remains is `OBL-C5`'s non-increase, which this
-   campaign measured and left as a kernel-checked range plus a scan — see that row for why the obvious
-   rescue lemmas are false.
+5. **The supply chain** is already modelled, including the schedule's non-increase: `reward_nonincreasing` (budget 1, in `Emission.lean`, which declares no namespace) proves `reward h₂ ≤ reward h₁` for `1 ≤ h₁ ≤ h₂`; `rewardNonIncreasing : RewardNonIncreasing` is proved from it, and `reward_monotone` in `Axioms.lean` is a theorem re-exporting it. `OBL-C5` is settled; the range scans and `reward_nonincreasing_first_step` remain as checks, not the proof.
 
    **Amended 2026-09-24: this row named one remaining piece where there were two, and the second is a
    composition rather than a schedule property.** `OBL-C45`'s first clause is that the *contracts* tree
@@ -283,5 +281,5 @@ a component" was supposed to mean, and it was right.
   found the code disagreeing with its own safety argument — `OBL-C100` is the write-set one — and the
   register is where such findings live, not this map.
 * It does not promise that every row closes. A row whose subject needs a *new* assumption stays open with
-  its reason; that is what happened to `OBL-Z6` (the hash's codomain) and `OBL-C5` (the emission proof).
+  its reason; that is what happened to `OBL-Z6` (the hash's codomain). `OBL-C5` (the emission proof) is settled by `reward_nonincreasing`.
 * It does not touch `src/zk/vm.rs`, and it does not propose consensus-path Rust changes.

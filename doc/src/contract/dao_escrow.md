@@ -106,7 +106,7 @@ to it does not stale all 32 artifacts.
 
 | role | endpoint | action id |
 |------|----------|-----------|
-| 1 | `ProposeClaimV1` (0x07) | `claim_id` |
+| 1 | `ProposeClaimV1` (0x07) | `poseidon_hash(claim_id, value, recipient_x)` |
 | 2 | `VoteClaimV1` (0x08) | `poseidon_hash(claim_id, voter_x, voter_y, direction)` |
 | 4 | `EndowmentWithdrawV1` (0x04) | `poseidon_hash(bulla, value, recipient_x)` |
 | 5 | `TreasurySpendV1` (0x05) | `poseidon_hash(bulla, value, recipient_x)` |
@@ -165,10 +165,10 @@ functions used to return `Ok(())` while doing nothing.
 | `0x03` | `WithdrawV1` | `SetGovernanceConfigV2` (5) | `TransferV1` only, exactly 1 child | the ownership proof; the payee must be the owner | reachable. The group branch and role 6 retired (`OBL-C168`) — a single `requires_proof` flag cannot describe a path that carries a proof and one that must not |
 | `0x04` | `EndowmentWithdrawV1` | — | `TransferV1` at 0, `FinalizeV1` at 1 (1 or 2 children) | role 4; refuses `Treasury` mode | reachable |
 | `0x05` | `TreasurySpendV1` | — | `TransferV1` at 0, `FinalizeV1` at 1 (1 or 2 children) | role 5; refuses unless the mode is a treasury mode | reachable only for an endowment created in `Treasury` or `TreasuryEndowment` mode |
-| `0x07` | `ProposeClaimV1` | `ProposeClaimV2` (3) | `FinalizeV1` at slot 0 (one or more children) | role 1; endowment must carry a group; claim id must be new | reachable |
-| `0x08` | `VoteClaimV1` | `VoteClaimV2` (3) | `FinalizeV1` at slot 0 (one or more children) | role 2; proposal must be `Pending` and inside its voting window | reachable; this is the only writer of `Approved` (`OBL-C159`) |
+| `0x07` | `ProposeClaimV1` | `ProposeClaimV2` (3) | `FinalizeV1` at slot 0 (exactly one child) | role 1; endowment must carry a group; claim id must be new | reachable |
+| `0x08` | `VoteClaimV1` | `VoteClaimV2` (3) | `FinalizeV1` at slot 0 (exactly one child) | role 2; proposal must be `Pending` and inside its voting window | reachable; this is the only writer of `Approved` (`OBL-C159`) |
 | `0x09` | `ExecuteClaimV1` | — | `TransferV1` at slot 0 (exactly one) | the proposal must be `Approved` and inside its execution deadline | reachable; does **not** consult the mode |
-| `0x0d` | `CancelClaimV1` | — | `FinalizeV1` at slot 0 (one or more children) | role 10; proposal must be `Pending` | reachable |
+| `0x0d` | `CancelClaimV1` | — | `FinalizeV1` at slot 0 (exactly one child) | role 10; proposal must be `Pending` | reachable |
 
 `(n)` after a circuit is its `constrain_instance` count — the number of instances the metadata arm must
 publish. Five endpoints are ZK (`0x00`, `0x01`, `0x02`, `0x07`, `0x08`) and `get_metadata` has an arm
@@ -183,8 +183,9 @@ approval read from slot 1. Each used to require *exactly* one child while readin
 slot 0, which the same function pinned to selector `0x04`, so the governance path could not be built by
 any caller (`OBL-C154`). `withdraw_v1` now takes **exactly one** child — the payment — because its
 authority is its own proof rather than an approval child (`OBL-C168`). `propose_claim`, `vote_claim` and
-`cancel_claim` enforce no child count at all: they require at least one child and read the approval at
-slot 0, so extra children ride along unvalidated (`OBL-C165`).
+`cancel_claim` each take **exactly one** child (the approval); empty or extra children are refused with
+`InvalidChildrenIndexes` (`OBL-C165`). In the endpoints table, the `0x07`, `0x08` and `0x0d` rows read
+`FinalizeV1` at slot 0 (exactly one child).
 
 ## The claim lifecycle
 
@@ -209,12 +210,13 @@ slot 0, so extra children ride along unvalidated (`OBL-C165`).
 ```
 
 1. **Propose** — `ProposeClaimV1` (0x07). Needs the endowment, an installed group, a role-1 approval
-   over `claim_id`, and a claim id that is not already in the `proposals` tree. `apply` stores a
+   over `poseidon_hash(claim_id, value, recipient_x)`, and a claim id that is not already in the `proposals` tree. `apply` stores a
    `Proposal` in `Pending` with `voting_ends_at = current_block + 1000` and
    `execution_deadline = voting_ends_at + 1000`. Those two windows are **hardcoded**, though the
    handler's own comment says windows and claim limits are group configuration rather than contract
-   parameters. The action id is the claim id alone — not the value and not the recipient (see
-   [Recorded defects](#recorded-defects)).
+   parameters. The action id is `poseidon_hash([claim_id, value, recipient_x])`; the approval frame
+   must contain exactly one child (the governance approval), and the approval is bound to the value
+   and recipient.
 2. **Vote** — `VoteClaimV1` (0x08). Loads the proposal and refuses a state other than `Pending` with a
    *specific* error (`ClaimAlreadyApproved`, `ClaimAlreadyRejected`, `ClaimAlreadyExecuted`,
    `ClaimAlreadyCancelled`, `ClaimExpired`) rather than a generic "not pending". If the block is past
@@ -302,9 +304,10 @@ against the code it runs with.
   `constrain_instance` target, which binds the amount, asset, expiry and member key in one value
   (`OBL-Z23`'s class, and `OBL-C78`'s).
 
-`VoteClaimV2` and `ProposeClaimV2` still take a `capability_id`/`capability_secret` witness pair, and
-`VoteClaimParamsV1` still carries a `CapabilityProof`; only `capability_secret` is read, and it is
-public call data. See [Recorded defects](#recorded-defects).
+`VoteClaimV2` and `ProposeClaimV2` take a `capability_id`/`capability_secret` witness pair only as
+private circuit witnesses. `VoteClaimParamsV1` carries a secret-free `CapabilityProof` and the
+derived `vote_nullifier`; `ProposeClaimParamsV1` carries no `CapabilityProof`. The secret is not in
+call data and is not read by the host.
 
 ## Database trees
 
@@ -404,14 +407,9 @@ These are in the code as it stands, and a caller or a reviewer should know each 
   recording it here would have meant a single withdrawal permanently preventing a group from ever being
   installed — `OBL-C161`'s shape one call later. The field is carried because the circuit publishes it
   as an instance, and not written.
-- **`ProposeClaimV1`'s approval binds the claim id and nothing else** (`OBL-C165`). The action id is
-  `claim_id`, so one group approval for `(role 1, claim_id)` authorises a proposal carrying **any**
-  value and **any** recipient; whoever presents it first chooses them. This is the class `OBL-C160`
-  names — a message naming the action but not all of what the action decides. `cancel_claim`'s id-only
-  message is exact because the id *is* the whole action; `propose_claim`'s is not. The same row records
-  the other half: `propose_claim_v1`, `vote_claim_v1` and `cancel_claim_v1` validate no child count, so
-  extra calls ride along in a governance-gated transaction unvalidated by this contract, where the
-  vetted endpoints pin theirs.
+- **The claim approval binds `(claim_id, value, recipient_x)`** (`OBL-C165`, fixed). `propose_claim_v1`,
+  `vote_claim_v1` and `cancel_claim_v1` each require exactly one child, so no extra call rides along
+  unvalidated by this contract.
 - **`EndowmentWithdrawV1` is not tied to the claim lifecycle at all** (`OBL-C166`, **fixed 2026-10-08**).
   It never loads the `proposals` tree, and its `claim_id` appeared in no approval message, no lookup and
   no write: `EndowmentWithdrawParamsV1.claim_id` was copied into
@@ -422,11 +420,9 @@ These are in the code as it stands, and a caller or a reviewer should know each 
   and the code now says that rather than carrying an id that implies a lifecycle link it does not have.
   The alternative — binding `claim_id` into the message and requiring an `Approved` proposal — was
   rejected because it reintroduces the second lifecycle executor the re-wire removed.
-- **The vote's anti-double-vote key is derived from public call data.** `capability_proof.capability_secret`
-  is 32 bytes in the params and 32 bytes on the wire, so the "secret" the name promises is published
-  by the struct that carries it (`OBL-C160`, residual). The property holds today through the group
-  approval's one-shot spend and the state check, not through a secret. Retiring the field moves the
-  params codec and `VoteClaimV2`'s instance set together.
+- **`CapabilityProof` and `VoteClaimParamsV1` carry no secret** (`OBL-C160`, fixed). The capability
+  secret lives only in the `VoteClaimV2` witness map; params carry the derived `vote_nullifier`, and
+  old-format frames carrying the secret are refused.
 - **`proposal_nullifier` is computed in `propose_claim.zk` and used nowhere** — it is not an instance,
   not a params field, and not read by the contract. `ProposeClaimV1`'s replay guard is the
   `proposals`-tree existence check plus the approval's spend-once, not that value.
@@ -471,8 +467,7 @@ page is read from the source; the three properties the run does *not* cover are 
 [Recorded defects](#recorded-defects) and in the register rows.
 
 The contract crate also carries its own tests in `src/contract/dao_escrow/tests/integration.rs`,
-including a round trip for every parameter and update type, a test that the six surviving selectors
-resolve and that the seven retired ones are refused, and a `Proposal` round trip over all six states.
+including a round trip for every parameter and update type, a test that the ten surviving selectors resolve and that the seven retired ones are refused, and a `Proposal` round trip over all six states.
 No run of those against this revision is recorded here either.
 
 Two gates in the tree read this contract specifically:

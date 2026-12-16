@@ -52,10 +52,7 @@ network = "darkwow-testnet"
 [network_config."darkwow-testnet"]
 database = "~/.local/share/dwow/dwowd/darkwow-testnet"
 skip_sync = false
-
-[network_config."darkwow-testnet".pow]
-# Block target time in seconds (parsed as net_settings.pow.target_block_time)
-target_block_time = 120
+create_genesis = false
 
 [network_config."darkwow-testnet".rpc]
 rpc_listen = "tcp://127.0.0.1:31345"
@@ -81,9 +78,16 @@ active_profiles = ["tcp+tls"]
 inbound = ["tcp+tls://0.0.0.0:31342"]
 hostlist = "~/.local/share/dwow/dwowd/darkwow-testnet/hostlist.tsv"
 seeds = ["tcp+tls://lilith0.dark.fi:31340", "tcp+tls://lilith1.dark.fi:31340"]
-allowed_transports = ["tcp+tls"]
 outbound_connections = 8
+
+[network_config."darkwow-testnet".net.pow]
+# Block target time in seconds (parsed as net_settings.pow.target_block_time)
+target_block_time = 120
 ```
+
+`create_genesis` is a required field with no serde default; set it `true` only
+on the genesis authority. PoW settings live under `.net.pow`, not a top-level
+`.pow` section (a top-level `.pow` is silently ignored).
 
 No wallet address goes in the config — mining rewards bind to the node's
 declared key (Step 1), selected at boot by `NODE_NAME` and `--keys keys.toml`.
@@ -104,10 +108,19 @@ Create `dww_config.toml`:
 network = "darkwow-testnet"
 
 [network_config."darkwow-testnet"]
-wallet_path = "~/.local/share/dwow/dwow_wallet/darkwow-testnet/wallet.db"
+wallet_path = "~/.local/share/dwow/dww/darkwow-testnet/wallet.db"
 wallet_pass = "test123"
-endpoint = "tcp://127.0.0.1:31345"
+
+[network_config."darkwow-testnet".net]
+peers = [{ url = "tcp+tls://<full-node-host>:31342" }]
+localnet = false
+magic_bytes = [68, 82, 75, 87]
+datastore = "~/.local/share/dwow/dww/darkwow-testnet/p2p"
 ```
+
+The `endpoint` key is not read by the wallet config loader and was removed above.
+The wallet also needs an identity: export `WALLET_NAME=<section>` and pass
+`--keys keys.toml` (or export `KEYS_FILE=keys.toml`).
 
 ## Step 4: Start dwowd
 
@@ -138,6 +151,10 @@ xmrig -o stratum+tcp://127.0.0.1:31347 \
       -t 1
 ```
 
+The xmrig `-u` login is required by the protocol but ignored for rewards:
+coinbase rewards always pay the node's declared `keys.toml` identity, so any
+non-empty login string works.
+
 When dwowd receives a connection from xmrig, you'll see:
 ```
 [INFO] [RPC] Server accepted conn from tcp://127.0.0.1:XXXXX/
@@ -160,9 +177,12 @@ current mining task is cancelled):
 After blocks are mined, sync your wallet to see DRKW tokens:
 
 ```bash
-dwow_wallet -c dww_config.toml scan
-dwow_wallet -c dww_config.toml wallet balance
+WALLET_NAME=node0 KEYS_FILE=keys.toml ./target/release/dwow_wallet -c dww_config.toml scan
+WALLET_NAME=node0 KEYS_FILE=keys.toml ./target/release/dwow_wallet -c dww_config.toml wallet balance
 ```
+
+After configuring the `[net] peers` entry from Step 3, `scan` pulls blocks over
+P2P from that full node.
 
 ## Docker-Based Mining
 
@@ -186,7 +206,7 @@ cd contrib/docker/darkwow-testnet
 ```
 
 `test_pipeline.sh` is the single entry point for all builds and tests. Run
-`./test_pipeline.sh --help` for full documentation of all 5 modes, phases,
+`./test_pipeline.sh --help` for full documentation of all 6 modes, phases,
 and environment variables. Every phase runs sequentially — one thing at a time
 for reproducible results.
 
@@ -227,26 +247,27 @@ If dwowd won't sync:
 | dwowd config | `~/.config/dwow/dwowd_config.toml` or custom |
 | dwow_wallet config | `~/.config/dwow/dww_config.toml` or custom |
 | dwowd data | `~/.local/share/dwow/dwowd/darkwow-testnet/` |
-| dwow_wallet wallet | `~/.local/share/dwow/dwow_wallet/darkwow-testnet/wallet.db` |
+| dwow_wallet wallet | `~/.local/share/dwow/dww/darkwow-testnet/wallet.db` |
 
 ## Common Commands
 
 ```bash
 # Check wallet balance
-dwow_wallet wallet balance
+WALLET_NAME=node0 KEYS_FILE=keys.toml dwow_wallet wallet balance
 
 # Scan for received commitments
-dwow_wallet scan
+WALLET_NAME=node0 KEYS_FILE=keys.toml dwow_wallet scan
 
-# Send a transfer
-dwow_wallet transfer <amount> <recipient_address> | broadcast
+# Send a transfer (amount in base units; 1 DRKW = 100,000,000 base units)
+WALLET_NAME=node0 KEYS_FILE=keys.toml dwow_wallet transfer <amount_base_units> <asset-id> <recipient>
 
-# List contracts
-dwow_wallet contract list
-
-# Deploy a contract via Deployooor
-dwow_wallet contract deploy <wasm_path>
+# Deploy a contract via Deployooor (deploy auth hex from `darkwow account generate`)
+WALLET_NAME=node0 KEYS_FILE=keys.toml dwow_wallet contract deploy <deploy_auth_hex> <wasm_path>
 ```
+
+`transfer` and `contract deploy` broadcast automatically (deploy asks for
+confirmation); do not pipe their output to `broadcast`. There is no
+`contract list` subcommand — use `contract show <contract_id>`.
 
 ## Notes
 

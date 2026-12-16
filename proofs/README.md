@@ -114,10 +114,14 @@ Assumptions 6, all in Axioms.lean (pallasPrime the only arithmetic one): Pederse
 It read **"Layer 1 — 39 zkVM Opcodes: ALL VERIFIED … Layer 2 — 120 Contract Circuits: ALL VERIFIED
 … Layer 3 … ALL VERIFIED."** That claim is **superseded as of 2026-10-18** and must not be quoted.
 39 and 120 do not match the tree (32 opcodes, 165 contract circuits), and "ALL VERIFIED" was never
-true of the circuit layer: `src/DarkFi/Circuits/` contains **no Lean declarations**, and the one
-declaration it ever had, `burn_v1_no_free_instances`, had the statement `x = x ∧ y ∧ True` and is
-deleted. Layer 3's Pedersen row said "ASSUMED" and is now **PROVED**; the four properties beneath it
-were never modelled at all.
+true of the circuit layer: `proofs/lean/src/DarkFi/Circuits/` now contains `InstanceDerivation.lean`
+(the statement model, `NoFreeInstance`/`DisclosureRule`, `soundness`, and falsifiability theorems) and
+witness/public-input `structure`s in `Token.lean`/`Bridge.lean`; `All.lean` and `Exchange.lean` remain
+comment-only. The declaration it once had, `burn_v1_no_free_instances`, whose statement was
+`x = x ∧ y ∧ True`, remains deleted. The Orchard-class audit is still enforced by the source gate,
+while `Transcribed.lean`/`CircuitIndex.lean` carry the generated verdicts and `CircuitDerivable`
+inhabitants. Layer 3's Pedersen row said "ASSUMED" and is now **PROVED**; the four properties beneath
+it were never modelled at all.
 
 **HAZOP Tabletop**: the original population was 120 circuits; grading, the 15 flagged circuits and
 the 7 cross-cutting patterns are historical findings and are unchanged by the recount above.
@@ -144,7 +148,7 @@ proofs/lean/
         ├── Capability/         # the capability model (Purse, Inversion, Composition, …)
         ├── Net/                # the receive path, and the AEAD assumption boundary
         ├── HAZOP.lean          # risk matrix; HAZOP/{Critical,High,Elevated}.lean
-        └── Circuits/           # COMMENT-ONLY — no declarations. The Orchard-class audit is a gate
+        └── Circuits/           # InstanceDerivation model + Token/Bridge structures; All/Exchange comment-only. The Orchard-class audit is a gate
 ```
 
 ### Bugs Found
@@ -156,7 +160,7 @@ proofs/lean/
 | C4 | NT TransferV1 no value conservation | CRITICAL | FIXED |
 | H2 | Independent coin/signature secrets | HIGH | FIXED |
 | H3 | BearerBond no issuer check | HIGH | FIXED |
-| IsEqualBase | `delta_invert` unconstrained when a=b | LOW | CONFIRMED |
+| IsEqualBase | `delta_invert` unconstrained when a=b | LOW | FIXED — purity constraint `s_is_eq * out * (delta_invert - one) = 0` (`is_equal.rs:84-89`), commit 0f69cd89 |
 
 ### HAZOP Risk Grades (Top 15 Circuits)
 
