@@ -123,6 +123,12 @@ It exposes pending-transaction identity and status; it SHALL NOT expose witnesse
 note contents — those remain AEAD-encrypted, discoverable only by the holder
 ([wallet.md §2](wallet.md)).
 
+**Current implementation status (2026-12-16):** this query interface is not implemented as
+stated. `Mempool` exposes internal methods (`len`, `is_empty`, `contains`, `has_nullifier`,
+queue lengths, `select_for_block`), but there is no public pending-transaction listing/status
+query API, `dwowd` exposes no mempool RPC, and the wallet has no mempool observation client;
+wallet transaction status therefore cannot advance from mempool observation.
+
 ## 4. Relationship to Consensus
 
 Mempool admission (§1) and block acceptance are the **two** verification points, and they
@@ -159,7 +165,13 @@ sorts by plain comparison against tier prices. Specification:
 admit(tx):
   if tx carries a FeeV3 call:
     fee = extract_fee(tx)          // FeeAmount, never Option
-    // Plain comparison — no ZK threshold proof
+    declared_tier = extract_tier(tx)
+    // Re-derived minimum-fee check (FI-PLAIN-2): when fee-circuit rows,
+    // chain state, fee window and a non-fee main call are available, require
+    //   plain_fee >= compute_fee_v3(fee_rows + declared_call_gas,
+    //                               circuit_cf, declared_tier, risk)
+    // Otherwise the tier-price floor below stands alone.
+    // Tier queue assignment is by plain comparison — no ZK threshold proof:
     if fee >= price_high:   admit_to_high_queue(tx);   return ADMITTED
     if fee >= price_medium: admit_to_medium_queue(tx); return ADMITTED
     if fee >= price_low:    admit_to_low_queue(tx);    return ADMITTED
@@ -220,34 +232,38 @@ chain replay provides the magnitude.
 
 ## 7. Fee Structure
 
-The fee model has exactly two components: storage (WASM) and computation
-(ZK circuits). Sled writes are deterministic — they are not priced as a
-separate resource dimension. The two-component formula (see
-[fee-spec.md §12](consensus/fee-spec.md)) is:
+The fee model has two components: a flat DeployV1 storage fee and the FeeV3
+computation fee. Sled writes are deterministic — they are not priced as a
+separate resource dimension. The formulas (see
+[fee-spec.md §12](consensus/fee-spec.md)) are:
 
 ```
-fee = ((wasm_kB × BASELINE_STORAGE × WASM_CF) + (Σ opcode_difficulty × CIRCUIT_CF)) / SCALE
+DeployV1 storage fee = wasm_kB × BASELINE_STORAGE   (flat; 0 for non-deploy)
+FeeV3 fee = gas × CF × tier_multiplier × risk / (CfValue::SCALE × RiskFactor::SCALE)
 ```
 
 ### 7.1 Components
 
 | Component | Meaning | Source |
 |-----------|---------|--------|
-| `wasm_kB` | WASM bytecode size in kB (min 1 for all transactions) | Wallet computes from bytecode |
-| `BASELINE_STORAGE` | Per-kB storage cost constant = 1,000,000 (0.01 DRKW at CF=1.0) | Consensus constant |
-| `WASM_CF` | Congestion factor for WASM storage (premium or standard tier) | Fee window PID controller |
-| `Σ opcode_difficulty` | Sum of k-scaled opcode difficulties for all circuits | Manifest `[[cost_profiles]]` |
-| `CIRCUIT_CF` | Congestion factor for circuit execution (premium or standard tier) | Fee window PID controller |
-| `SCALE` | Fixed-point scale = 1,000,000 | Consensus constant |
+| `wasm_kB` | WASM bytecode size in kB for DeployV1 (min 1 for a deploy; 0 for non-deploy) | Wallet computes from bytecode |
+| `BASELINE_STORAGE` | Flat per-kB storage cost for DeployV1 = 1,000,000 | Consensus constant |
+| `gas` | Circuit rows: declared circuit rows for main calls + FeeV3 circuit rows | Manifest `[[cost_profiles]]` + embedded FeeV3 zkbin |
+| `CF` | Congestion factor for circuit execution (premium for HIGH tier, standard otherwise) | Fee window PID controller |
+| `tier_multiplier` | FeeTier multiplier (1/2/4) | `FeeParamsV3.tier` |
+| `risk` | Dynamic risk factor | `ContractRiskTracker` |
+| `CfValue::SCALE` | Fixed-point scale = 1,000,000 | Consensus constant |
+| `RiskFactor::SCALE` | Fixed-point scale = 100,000 | Consensus constant |
 
 ### 7.2 Congestion Factors
 
-`WASM_CF` and `CIRCUIT_CF` are independent congestion factors, each with
-`premium` and `standard` tier values, governed by a dual PID controller
-(see [fee-spec.md §12.7](consensus/fee-spec.md)). At zero congestion,
-both equal `SCALE` (1,000,000). Congestion increases the factors above
+`CIRCUIT_CF` is a congestion factor with `premium` and `standard` tier values,
+governed by a dual PID controller with the window's `WASM_CF` signal
+(see [fee-spec.md §12.7](consensus/fee-spec.md)). At zero congestion, both
+equal `SCALE` (1,000,000). Congestion increases the factors above
 `SCALE` via a log₂ formula over the completed window's applied FeeV3 counts — chain data,
 not the local mempool. Each factor is constrained to ±10% change per 20-block window.
+The DeployV1 storage fee is flat and does not apply `WASM_CF`.
 
 Miners signal CF direction in the `fee_window_flags` field of each
 block header at the final block of the fee window (see
@@ -305,8 +321,9 @@ trait FeeSignallingExtractor {
 - **Daemon** (`bin/dwowd/src/lib.rs`): `NativeTokenFeeSignallingExtractor`
   implements the trait, parsing `FeeParamsV3` from call data.
 
-Nothing needs cryptographic verification at admission — the fee is plaintext,
-and the comparison in §5.2 is the entire gate.
+Nothing needs cryptographic verification at admission — the fee is plaintext.
+Admission includes the re-derived minimum-fee check (`rederived_minimum_fee`) before
+tier routing; the plain `fee >= tier_price` comparison is not the entire gate.
 
 ### 8.3 References
 

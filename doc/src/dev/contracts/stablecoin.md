@@ -161,9 +161,9 @@ All stablecoin circuits use **Poseidon-only** design for maximum security and si
 
 | Circuit | Purpose | Key Properties |
 |---------|---------|----------------|
-| `open_position_v1.zk` | Prove valid collateral position | Poseidon commitments, no EC |
-| `mint_stable_v1.zk` | Prove collateral ratio | Poseidon commitments, no EC |
-| `liquidate_v1.zk` | Prove valid liquidation | Poseidon commitments, no EC |
+| `open_position.zk` | Prove valid collateral position | Poseidon commitments, no EC |
+| `mint_stable.zk` | Prove collateral ratio | Poseidon commitments, no EC |
+| `liquidate.zk` | Prove valid liquidation | Poseidon commitments, no EC |
 
 ### Circuit Design Principles
 
@@ -176,22 +176,22 @@ This avoids the heap bug issues that affected MoneyV2 circuits. See [standards.m
 
 ### Cold Circuits (BaseDiv)
 
-Circuits `governance_report_v1.zk` and `accrue_interest_v1.zk` use `BaseDiv` (0x58) — a **DarkWow addition** not present in upstream DarkWow's zkVM — for precision interest calculations. These are executed rarely (monthly) so the attack surface is minimal.
+Circuits `governance_report.zk` and `accrue_interest.zk` use `BaseDiv` (0x58) — a **DarkWow addition** not present in upstream DarkWow's zkVM — for precision interest calculations. These are executed rarely (monthly) so the attack surface is minimal.
 
 ## Function Reference
 
 | Function | ID | Description | ZK Circuit |
 |----------|-----|-------------|------------|
 | InitializeV1 | 0x00 | Initialize stablecoin, create PromissoryNote token | - |
-| OpenPositionV1 | 0x01 | Open collateralized position | open_position_v1.zk |
+| OpenPositionV1 | 0x01 | Open collateralized position | open_position.zk |
 | AddCollateralV1 | 0x02 | Add collateral to position | (pending) |
 | RemoveCollateralV1 | 0x03 | Remove collateral from position | (pending) |
-| MintStableV1 | 0x04 | Mint stablecoin against collateral | mint_stable_v1.zk |
+| MintStableV1 | 0x04 | Mint stablecoin against collateral | mint_stable.zk |
 | RepayStableV1 | 0x05 | Repay stablecoin debt | (pending) |
-| LiquidateV1 | 0x06 | Liquidate undercollateralized position | liquidate_v1.zk |
+| LiquidateV1 | 0x06 | Liquidate undercollateralized position | liquidate.zk |
 | UpdateConfigV1 | 0x07 | Update contract parameters | - |
-| GovernanceReportV1 | 0x08 | Update governance parameters | governance_report_v1.zk |
-| AccrueInterestV1 | 0x09 | Accrue position interest | accrue_interest_v1.zk |
+| GovernanceReportV1 | 0x08 | Update governance parameters | governance_report.zk |
+| AccrueInterestV1 | 0x09 | Accrue position interest | accrue_interest.zk |
 | RedeemStableV1 | 0x0A | Redeem stablecoins for underlying collateral | (pending) |
 | SpendHookCallback | — | Post-spend hook callback | - |
 
@@ -242,11 +242,11 @@ In the pooled debt model, liquidation is **global** - the entire pool is either 
 ```
 src/contract/stablecoin/
 ├── proof/
-│   ├── open_position_v1.zk      # Poseidon-only
-│   ├── mint_stable_v1.zk        # Poseidon-only
-│   ├── liquidate_v1.zk          # Poseidon-only
-│   ├── accrue_interest_v1.zk     # Cold circuit (BaseDiv)
-│   └── governance_report_v1.zk  # Cold circuit (BaseDiv)
+│   ├── open_position.zk      # Poseidon-only
+│   ├── mint_stable.zk        # Poseidon-only
+│   ├── liquidate.zk          # Poseidon-only
+│   ├── accrue_interest.zk     # Cold circuit (BaseDiv)
+│   └── governance_report.zk  # Cold circuit (BaseDiv)
 ├── src/
 │   ├── client/
 │   │   ├── mod.rs               # Exports TokenMintCallInput from PromissoryNote

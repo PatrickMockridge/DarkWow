@@ -26,9 +26,9 @@ $$ \begin{aligned}
 
 ### Contract Statement
 
-**Contract deployment status** &emsp; whether the contract is locked. If yes then fail.
+**Contract deployment status** &emsp; the contract is not locked. If locked then fail.
 
-**WASM bincode validity** &emsp; whether the provided `WASM` bincode is valid. If no then fail.
+**WASM bincode validity and required exports** &emsp; `wasmparser::validate` accepts the WASM, and the module exports `memory`, `__initialize`, `__entrypoint`, `__update` and `__metadata`. If any check fails then fail.
 
 ### Signatures
 
@@ -55,7 +55,7 @@ $$ \begin{aligned}
 
 ### Contract Statement
 
-**Contract deployment status** &emsp; whether the contract is already locked. If yes then fail.
+**Contract deployment status** &emsp; whether the contract exists (`DeployError::ContractNonExistent`) and whether it is already locked (`DeployError::ContractLocked`). If it does not exist or is already locked then fail.
 
 ### Signatures
 

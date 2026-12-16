@@ -1301,7 +1301,7 @@ response). See [fee-spec.md §12.8.1](consensus/fee-spec.md).
 Target configuration:
 
 ```toml
-[network_config."darkwow-testnet".pow]
+[network_config."darkwow-testnet".net.pow]
 target_block_time = 120       # seconds
 initial_target = 268435455    # 0x0FFFFFFF, ~16 hashes expected per block
 min_target = 1                # hardest possible

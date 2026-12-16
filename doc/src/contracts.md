@@ -19,7 +19,7 @@ plus 1 library crate (rlib-only) and 1 test utility.
 
 | Label | Meaning |
 |-------|---------|
-| `✅ Proven` | Genesis-deployed, consensus-tested, Lean4-verified circuits |
+| `✅ Proven` | Genesis-deployed, consensus-tested; circuits audited by the structural source gate (`script/circuit_instance_derivation.py`), not proved in Lean |
 | `⚠️ Experimental` | Post-genesis, code + circuits exist, basic tests pass |
 | `🔬 Library (rlib)` | Working Rust crate (rlib-only) imported by other contracts, not standalone WASM |
 | `🔬 Spec` | Design document only, no deployable contract crate |

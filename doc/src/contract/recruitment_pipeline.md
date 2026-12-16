@@ -29,7 +29,7 @@ Think of each contract as a department in a company:
 | **Identity** | Credentialing Authority | Issues credentials ("Senior Rust Developer"). Workers prove they hold credentials without revealing who they are. |
 | **Labor Market** | Job Board | Employers post jobs with requirements. Workers apply. Deliverables are submitted and tracked. Payments execute on confirmation. |
 | **Attestation** | Deliverable Inspector | Employers pre-commit to expected work hashes. Workers prove their deliverable matches. Claims are verified and consumed (cannot be reused). |
-| **DAO Escrow** | HR / Finance | Holds treasury and endowment pools. Members vote on proposals. Disputes resolved by multi-oracle attestation. Payments released on approval. |
+| **DAO Escrow** | HR / Finance | Holds treasury and endowment pools. Governance group approves claims; the contract has no oracle or multi-oracle attestation code. Payments released on approval. |
 
 None of these contracts knows about the others' internal state. The Labor Market contract doesn't know how Identity verifies credentials — it only knows to check that a child call to `Identity::VerifyCapabilityV1 (0x06)` is present and valid. The DAO Escrow doesn't know what a "job" is — it only knows to process proposals and votes. **The composition is the product.**
 
@@ -41,13 +41,15 @@ Each step below shows what happens in business terms, the real-world analogue, a
 
 #### Step 1: DAO Sets Up Shop
 
-**What happens:** The organization creates its treasury (endowment pool + treasury pool) and sets governance rules: 60% quorum, 66% approval, 7-day voting window, 3-of-5 oracle threshold for disputes.
+**What happens:** The organization initializes a DAO-Escrow endowment. `InitializeV1` derives the endowment bulla from `(dao_bulla, owner_pubkey, endowment_asset_id, bulla_blind)` and writes the endowment record (`owner_pubkey`, caller-chosen `mode`, `min_premium`) with `multisig_group_id` zero and a bulla marker; `endowment_asset_id` is not stored as a field. A governance group is installed later by `UpdateV1`.
+
+The originally described governance rules (60% quorum, 66% approval, 7-day voting window, 3-of-5 oracle threshold for disputes) have no `InitializeV1` field and no `dao_escrow` oracle code.
 
 **Business analogy:** Incorporating a company — opening a bank account, filing bylaws, appointing a board.
 
 **Contract call:** `dao_escrow::InitializeV1 (0x00)`
 
-No child calls at this step. The DAO-Escrow contract initializes its internal state: mode (TreasuryEndowment), fee split (70/30), governance config, and capability requirements.
+No child calls at this step. **Not implemented as described.** `InitializeV1` has no child calls and initializes only the endowment record above; there is no fee-split (70/30), governance-config, or capability-requirement initialization in the contract.
 
 ---
 
@@ -59,7 +61,7 @@ No child calls at this step. The DAO-Escrow contract initializes its internal st
 
 **Contract call:** `identity::IssueCredentialV1 (0x01)`
 
-ZK proof attests to credential attributes. The credential is stored on-chain as a Merkle leaf. The holder receives a nullifier that proves they own the credential without revealing which one.
+ZK proof attests to credential attributes. The credential is stored in the `credentials` tree keyed by its nullifier; identity has no Merkle tree for credentials. The holder receives a nullifier that proves they own the credential without revealing which one.
 
 ---
 
@@ -77,7 +79,7 @@ The capability definition includes a predicate (e.g., `years_experience >= 3`) t
 
 #### Step 4: Employer Posts a Gated Job
 
-**What happens:** An employer creates a job posting with payment held in escrow. The job requires the worker to prove they hold the `senior_rust_dev` capability. The payment amount is hidden via Pedersen commitment (only employer and worker know the amount).
+**What happens:** An employer creates a job posting with payment held in escrow. The job requires the worker to prove they hold the `senior_rust_dev` capability. The `Job` stores both the plaintext `payment_amount` and a `payment_commit`; the payment amount is visible in the job record, not hidden.
 
 **Business analogy:** Posting a job on LinkedIn with "5+ years experience required" — but with the payment already deposited and verifiable.
 
@@ -85,7 +87,7 @@ The capability definition includes a predicate (e.g., `years_experience >= 3`) t
 
 **Child call:** `promissory_note::TransferV1 (0x04)` — employer's payment is transferred to escrow.
 
-The job struct includes `required_capability_id`, `attestation_id` (for deliverable verification), and payment commitment.
+The job struct includes `required_capability_id`, `attestation_id` (for deliverable verification), plaintext `payment_amount`, and `payment_commit`.
 
 ---
 
@@ -97,7 +99,7 @@ The job struct includes `required_capability_id`, `attestation_id` (for delivera
 
 **Contract call:** `labor_market::AcceptJobWithCapabilityV1 (0x0d)`
 
-**Child call:** `identity::VerifyCapabilityV1 (0x06)` — the Identity contract verifies the capability on-chain. The ZK proof in the params also verifies the capability predicate is satisfied (`predicate_result == 1`).
+**Child call:** `identity::VerifyCapabilityV1 (0x06)` — the Identity contract verifies the capability on-chain. The `accept_job_with_capability` proof binds `job_id`, `worker_pubkey` and `capability_id`; no `predicate_result == 1` is proven in-circuit. Capability enforcement is host-side via the Identity `VerifyCapabilityV1` child and the `capability_id` comparison.
 
 **Validation pattern:**
 ```
@@ -123,7 +125,7 @@ If the child call is missing or has the wrong function code, the transaction is 
 labor_market checks: child_call.data[0] != 0x04  // Must be Attestation::VerifyClaimV1
 ```
 
-A nullifier (`poseidon_hash(job_id, claim_id)`) prevents the worker from submitting the same deliverable twice.
+A nullifier (`poseidon_hash(DOMAIN_NULLIFIER, SUBMIT_TAG, job_id, worker_secret)` for generic deliverables, `GIT_SUBMIT_TAG` for git) prevents the worker from submitting the same deliverable twice; `claim_id` is not in the derivation.
 
 ---
 
@@ -172,7 +174,7 @@ kept.
 decision; there is no separate tally to recount.
 
 **Contract calls:**
-- `dao_escrow::ProposeClaimV1 (0x07)` — role-1 group approval over `claim_id`
+- `dao_escrow::ProposeClaimV1 (0x07)` — role-1 group approval over `governance_message(PROPOSE_CLAIM, poseidon_hash([claim_id, value, recipient_x]))` (binds the approved proposal's amount and payee)
 - `dao_escrow::VoteClaimV1 (0x08)` — role-2 group approval over
   `poseidon_hash(claim_id, voter_x, voter_y, direction)`; the vote nullifier prevents replay, and the
   decision is written as `Approved` or `Rejected`
@@ -288,13 +290,13 @@ At every step, ZK proofs reveal only what's necessary:
 | Step | What's Revealed | What's Hidden |
 |---|---|---|
 | Worker gets credential | Credential exists, attributes valid | Worker identity, issuer identity |
-| Worker accepts job | "Someone qualified accepted" | Worker identity, exact experience, credential source |
+| Worker accepts job | "Someone qualified accepted" | Exact experience, credential source (worker public key is stored in the `Job` record) |
 | Worker submits deliverable | Evidence commitment matches attestation | Worker identity, deliverable contents |
-| Employer confirms | "Payment authorized" | Employer identity, payment amount |
-| DAO member votes | "A valid member voted" | Member identity, vote direction (until tally) |
+| Employer confirms | "Payment authorized" | Employer/worker public keys and payment amount are stored in the `Job` record (not hidden) |
+| DAO member votes | Voter public key and vote direction in the approval message; group Finalize decides Approved or Rejected immediately | No hidden member identity or vote direction |
 | Dispute resolved | "Resolution executed" | Arbitrator identity, oracle identities (attestation refs only) |
 
-Payment amounts are hidden via Pedersen commitments. Only the employer and worker — who share the commitment secret — know the actual amount.
+Payment amounts and the employer/worker public keys are stored in plaintext in the `Job` record; a `payment_commit` also exists but does not hide the amount.
 
 ### How This Differs from Traditional Smart Contract Platforms
 

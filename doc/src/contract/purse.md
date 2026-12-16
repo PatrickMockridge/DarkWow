@@ -15,8 +15,8 @@ proven via additive homomorphism in the circuit.
 | Operation | Opcode | Circuit | What It Proves |
 |-----------|--------|---------|---------------|
 | `Initialize` | 0x00 | — | Genesis initialization |
-| `Deposit` | 0x01 | `deposit.zk` | Poseidon ownership. Nullifier consumes old state. Merkle inclusion of old state. Pedersen conservation: `old_commit + deposit_commit == new_commit`. |
-| `Withdraw` | 0x02 | `withdraw.zk` | Same as Deposit plus: `withdraw_amount > 0`, `withdraw_amount <= old_balance`. |
+| `Deposit` | 0x01 | `deposit.zk` | Poseidon ownership. Nullifier consumes old state. Merkle inclusion of old state. Deposit bound: `deposit_amount > 0`. Pedersen conservation: `old_commit + deposit_commit == new_commit`. |
+| `Withdraw` | 0x02 | `withdraw.zk` | Same as Deposit (with `withdraw_amount` for `deposit_amount`) plus: `withdraw_amount <= old_balance`. |
 | `Balance` | 0x03 | `balance.zk` | Merkle inclusion of current state. Read-only — no nullifier, no consumption. |
 
 ## Barbs
@@ -60,7 +60,7 @@ Identical structure to Box (see box.md for full description):
    with no verifier on the other side of it. `scripts/check-l1-wire-conformance.sh` holds
    the rule and declares the residue — the balances, blocked on the note's `value` type,
    which `encode_params_values` requires to be `u64` while a witness slot is a field element.
-3. **Metadata**: Pure echo — `params.field` only.
+3. **Metadata**: Publishes the call's instance fields from `params` and derives `tx_binding = poseidon_hash(DRK_POSEIDON_DOMAIN_TX_BINDING, host tx_commitment, params.tx_nonce)` for all three arms (`Deposit`, `Withdraw`, `Balance`).
 4. **Exec**: Nullifier check. **Apply**: merkle_add, db_set.
 
 ## Data Model
@@ -89,9 +89,9 @@ params are the public inputs and the values a *note* is built from — and nothi
 
 | Call | Carries | Does **not** carry | Header |
 |---|---|---|---|
-| `Deposit` | `nullifier`, `expected_root`, `new_leaf`, the four commitment coordinates, `tx_binding`, `tx_nonce`, `leaf_pos`, `merkle_path`, `proof`, `derived_purse_id` | `purse_id`, `state_nonce`, `old_balance`, `new_balance`, `asset_id`, **`deposit_amount`** | 228 bytes |
-| `Withdraw` | as `Deposit` | `purse_id`, `state_nonce`, `old_balance`, `new_balance`, `asset_id`, **`withdraw_amount`** | 228 bytes |
-| `Balance` | `derived_purse_id`, `expected_root`, `token_commit`, the balance commitment coordinates, `tx_binding`, `tx_nonce`, `leaf_pos`, `merkle_path`, `proof` | `purse_id`, `asset_id`, `balance`, `state_nonce` | 164 bytes |
+| `Deposit` | `nullifier`, `expected_root`, `new_leaf`, the four commitment coordinates, `tx_nonce`, `leaf_pos`, `merkle_path`, `proof`, `derived_purse_id` | `purse_id`, `state_nonce`, `old_balance`, `new_balance`, `asset_id`, **`deposit_amount`**, `tx_binding` (derived) | 228 bytes |
+| `Withdraw` | as `Deposit` | `purse_id`, `state_nonce`, `old_balance`, `new_balance`, `asset_id`, **`withdraw_amount`**, `tx_binding` (derived) | 228 bytes |
+| `Balance` | `derived_purse_id`, `expected_root`, `token_commit`, the balance commitment coordinates, `tx_nonce`, `leaf_pos`, `merkle_path`, `proof` | `purse_id`, `asset_id`, `balance`, `state_nonce`, `tx_binding` (derived) | 164 bytes |
 
 **Nothing is declared as still on the wire for `Deposit` or `Withdraw`** — this contract's entries in
 `scripts/check-l1-wire-conformance.sh` are gone, and that gate fails if a declaration goes stale, so the

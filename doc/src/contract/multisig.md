@@ -165,7 +165,7 @@ MultiSig is that vote.
   group's public key list and the block's own call data, so every observer could see exactly
   which member had signed. It is now `H(DOMAIN_NULLIFIER, member_secret, group_id, message_hash)`,
   derived from a secret the chain does not hold and not derivable from the stored commitments.
-- **Approval unlinkable** — the approval capability commitment reveals only that SOME threshold was met, not which group or message
+- **Approval is bound to its group and message** — FinalizeV2 publishes `group_id`, `message_hash` and `approval_commit = H(4, group_id, message_hash)`; the approval is not unlinkable to the group or message.
 - **Double-exercise prevention** via nullifier: `H(DOMAIN_NULLIFIER, member_secret, group_id, message_hash)`.
   Bound to the group *and* the message, so one member's signature cannot be replayed onto another
   message, and two members signing the same message stay distinct.
@@ -340,24 +340,13 @@ can only be finalized within the transaction they were collected for.
 
 | Type | Discriminant (u8) | Structure |
 |------|-------------------|-----------|
-| `group_capability` | 0x00 | `(group_id, member_commitments, threshold, tx_binding, tx_nonce)` — holder can manage the group |
+| `group_membership` | 0x00 | `(group_id, member_commitments, threshold, tx_binding, tx_nonce)` — non-consumable membership in the group |
 | `partial_signature` | 0x01 | `(nullifier, group_id, message_hash)` — consumed by FinalizeV1 |
 | `approval` | 0x02 | `(approval_commit, group_id, message_hash)` — composable by other contracts |
 
 ## Composing Contracts
 
-MultiSig is a genesis primitive — deployed once at genesis (counter 10). Other
-contracts compose with approval capabilities via `Box::Take` or direct capability
-checks. The composing contract never needs to know the threshold or group size.
-
-| Contract | What MultiSig Authorizes | Composition |
-|----------|-------------------------|-------------|
-| [escrow](escrow.md) | Multi-party release approval | `Box::TakeV1(approval)` before claim |
-| [dao_escrow](dao_escrow.md) | Treasury spend authorization, endowment withdrawal | `Box::TakeV1(approval)` replaces hand-rolled quorum |
-| [drain_protection](drain_protection.md) | Large withdrawal authorization, lock/unlock votes | `Box::TakeV1(approval)` replaces per-action thresholds |
-| [pool_stake](pool_stake.md) | Coverage allocation changes, slashing decisions | `Box::TakeV1(approval)` |
-| [bridge](bridge.md) | Large withdrawal approval, operator rotation | `Box::TakeV1(approval)` |
-| [betting_stake](betting_stake.md) | Risk parameter updates, table configuration | `Box::TakeV1(approval)` |
+MultiSig is a genesis primitive — deployed once at genesis (counter 10). Today only two contracts consume it, each via a direct child call `multisig::FinalizeV1 (0x03)` (not `Box::TakeV1`): `dao_escrow` (`require_governance_child`) and `drain_protection` (`ExecuteV1`). `escrow`, `pool_stake`, `bridge` and `betting_stake` contain no MultiSig reference.
 
 ## References
 

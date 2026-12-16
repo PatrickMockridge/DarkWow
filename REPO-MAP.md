@@ -141,9 +141,9 @@ scripts/check-defect-register.sh
 scripts/check-ledger-promotion.sh --check
 ```
 
-`scripts/check-tracker-settled.sh` **refuses** while any finding is undecided; as of 2026-11-01
-`OBL-C279` is DEFERRED, so the tracker refuses and every verification surface is blocked. That is a
-tracker state, not a documentation defect. Build the book with `mdbook build` from `doc/` (or
+`scripts/check-tracker-settled.sh` **refuses** while any finding is undecided. `OBL-C279` is
+DEFERRED and the `doc-audit-followup` rows are OPEN, so the tracker refuses and every verification
+surface is blocked. That is a tracker state, not a documentation defect. Build the book with `mdbook build` from `doc/` (or
 `make -C doc book`); **never** `make -C doc all`, which runs cargo/rustdoc.
 
 ### CI

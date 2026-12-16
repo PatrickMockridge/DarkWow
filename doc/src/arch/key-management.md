@@ -92,15 +92,18 @@ which drives the AccountManager module API directly.
 
 ### Persistence
 
-Key material is **not persisted by the daemon or the wallet** — both resolve
-the declared identity from `keys.toml` on every boot. The only persisted key
-store is the `darkwow account` vault: `AccountManager::to_json_string()`
+The **declared identity** is not persisted by the daemon or the wallet — both
+resolve it from `keys.toml` on every boot. (The wallet separately persists
+received-note fresh spend secrets and a `key_lifecycle` table; see below.)
+The only persisted key store is the `darkwow account` vault: `AccountManager::to_json_string()`
 writes encrypted JSON to `~/.dwow/lifecycle.json` (overridable with
 `--output <path>`). Secrets are **encrypted at rest** with ChaCha20Poly1305
 using a key derived from the `DWOW_KEY_PASSPHRASE` env var (REQUIRED —
-`crates/dwow-accounts/src/lib.rs:550`). `from_json()` reads both encrypted
-(`encrypted_secret`) and plaintext (`secret_hex`) formats. Network is
-persisted alongside keys.
+`crates/dwow-accounts/src/lib.rs:550`). There is no `AccountManager::from_json()`;
+the loader is `load_lifecycle(&mut self, data: &[u8]) -> Result<usize, String>`,
+which reads both encrypted (`encrypted_secret`) and plaintext (`secret_hex`)
+formats. `Network` is not in the lifecycle JSON: the caller supplies it to
+`open`/`empty` at startup, and account addresses carry the network prefix.
 
 ## Seed Phrases (BIP39 + BIP32)
 
@@ -212,9 +215,12 @@ Corrected 2026-10-12, `F-370`.)
 `AccountManager::open(keys_toml, network, section)` where `section` is the
 `WALLET_NAME` env var (hard fail if unset, `bin/dww/src/main.rs:150`). The
 keys.toml path comes from `--keys` / `KEYS_FILE` (`bin/dww/src/config.rs`).
-There is no import step and no `addresses` table — the identity is derived at
-boot and nothing key-related is persisted (`config.rs`: "the wallet derives
-its identity from these on boot; nothing is persisted").
+There is no import step and no `addresses` table — the declared identity is
+derived at boot from `keys.toml` and is not stored. The wallet does persist
+received-note fresh spend secrets in `held_capabilities.spend_secret_blob` and
+has a `key_lifecycle` table in its encrypted SQLite database, loaded on boot
+(`config.rs`: "the wallet derives its identity from these on boot; no identity
+is persisted").
 
 **Auto-scan:** In `daemon` mode, a background task polls for new blocks and
 scans automatically. The scan engine uses the declared secrets from
@@ -260,7 +266,7 @@ wallet_secret = "0000...0001"    # same key → wallet can decrypt miner's coinb
 | **Production: no auto-generate** | `AccountManager::open(keys_toml, network, section)` hard-errors on a missing file or section — keys are NEVER auto-generated |
 | **Encrypted at rest** | `to_json_string()` emits ChaCha20Poly1305-encrypted secrets, not plaintext hex; `DWOW_KEY_PASSPHRASE` env var is REQUIRED |
 | **Seed retention** | `from_seed_phrase()` encrypts and stores the mnemonic for HD re-derivation |
-| **No stored wallet keys** | Identity is derived at boot from `keys.toml`; nothing key-related is persisted by the wallet |
+| **No stored wallet keys** | Declared identity is derived at boot from `keys.toml` and not stored; the wallet persists received-note fresh spend secrets (`spend_secret_blob`) and has a `key_lifecycle` table in encrypted SQLite |
 | **No silent failures** | Empty wallet returns zero balance, not random key auto-generation |
 | **Duplicate detection** | Duplicate detection in AccountManager vault operations |
 | **No auto-keygen** | `default_address()` returns error if no keys exist |

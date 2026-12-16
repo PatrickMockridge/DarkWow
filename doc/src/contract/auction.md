@@ -1,13 +1,10 @@
 # Auction Contract Architecture
 
-A privacy-preserving auction contract that uses the escrow contract for bid deposits.
+A privacy-preserving auction contract that composes with the promissory-note contract for payouts; it makes no escrow-contract call. Bids are held in the auction's own state.
 
 ## Overview
 
-The auction contract enables:
-- **English auctions** (ascending price, highest bidder wins)
-- **Sealed-bid auctions** (all bids hidden until close)
-- **Dutch auctions** (descending price, first to accept wins)
+The contract implements one ascending-price auction flow: `place_bid_v1` requires a bid to exceed the current highest bid and the reserve price before `deadline_block`. There is no auction-type field and no separate sealed-bid or Dutch-auction mode.
 
 The key insight is that the auction contract **composes with** the promissory-note contract for value rather than reimplementing it.
 
@@ -81,7 +78,7 @@ Active ──[NewHigherBid]──> Outbid ──[Refund]──> Refunded
 ```rust
 pub struct Auction {
     pub version: u8,
-    pub id: AuctionId,                    // H(seller_pub, item, price, token, deadline)
+    pub id: AuctionId,                    // h(DOMAIN_COMMITMENT, seller_pub_x, seller_pub_y, asset_id, block_height, nonce)
     pub seller_pubkey: PublicKey,
     pub item_commitment: pallas::Base,    // H(item_description)
     pub reserve_price: u64,               // Minimum bid
@@ -118,7 +115,7 @@ pub struct Bid {
 | Function | Opcode | Description |
 |----------|--------|-------------|
 | `CreateAuctionV1` | `0x00` | Create new auction with item commitment |
-| `PlaceBidV1` | `0x01` | Place a bid (deposit held in escrow) |
+| `PlaceBidV1` | `0x01` | Place a bid (recorded in the auction's own state) |
 | `CloseAuctionV1` | `0x02` | Close bidding period |
 | `ClaimWinningsV1` | `0x03` | Winner claims the auctioned item |
 | `SettleAuctionV1` | `0x04` | Settle auction, transfer payment to seller |
@@ -130,56 +127,64 @@ All 6 circuits compiled to `.zk.bin`:
 
 | Circuit | Purpose |
 |---------|---------|
-| `create_auction.zk` | Prove auction commitment is valid |
-| `place_bid.zk` | Prove bid is valid and exceeds current highest |
-| `close_auction.zk` | Prove auction deadline reached |
+| `create_auction.zk` | Prove seller key knowledge and bind `auction_id` |
+| `place_bid.zk` | Bind bidder key and `bid_id` |
+| `close_auction.zk` | Prove seller key knowledge and bind `tx_binding` (does not check `deadline_block`) |
 | `claim_winnings.zk` | Prove winner authorization |
 | `settle_auction.zk` | Prove seller receives payment |
 | `refund_bid.zk` | Prove outbid bidder receives refund |
 
 ### create_auction.zk
 
-**Purpose**: Prove auction commitment is valid
+**Purpose**: Prove seller key knowledge and bind the auction creation commitment
 
-**Public inputs**: `auction_id`, `seller_commitment`
+**Public inputs**: `auction_id`, `tx_binding`, `tx_nonce`
 
 **Circuit**:
 ```zk
 seller_pub = ec_mul_base(seller_secret, NULLIFIER_K);
-seller_commitment = poseidon_hash(seller_pub_x, seller_pub_y);
-auction_id = poseidon_hash(seller_pub_x, seller_pub_y, item_commitment,
-                           reserve_price, asset_id, deadline_block);
-less_than_strict(current_block, deadline_block);
+# Verify seller_pub_x/y matches seller_pub
+seller_commitment = poseidon_hash(DOMAIN_COMMITMENT, seller_pub_x, seller_pub_y);
+auction_id = poseidon_hash(DOMAIN_COMMITMENT, seller_pub_x, seller_pub_y,
+                           asset_id, block_height, nonce);
+# Constrain auction_id, tx_binding and tx_nonce; no block/deadline comparison
 ```
+
+`seller_commitment` is computed but is not a public input.
 
 ### place_bid.zk
 
-**Purpose**: Prove bid is valid and exceeds current highest
+**Purpose**: Bind the bidder key and `bid_id` (with `tx_binding`) for a bid
 
-**Public inputs**: `auction_id`, `bid_id`, `amount`
+**Public inputs**: `bid_id`, `tx_binding`, `tx_nonce`
 
 **Circuit**:
 ```zk
 bidder_pub = ec_mul_base(bidder_secret, NULLIFIER_K);
-less_than_strict(current_block, auction_deadline);
-# Cross-multiplication for bid > highest_bid
-bid_id = poseidon_hash(auction_id, bidder_pub_x, bidder_pub_y, amount, nonce);
+# Verify bidder_pub_x/y matches bidder_pub
+bid_id = poseidon_hash(DOMAIN_COMMITMENT, auction_id, bidder_pub_x, bidder_pub_y,
+                       amount, nonce);
+# Constrain bid_id, tx_binding and tx_nonce
 ```
+
+The bid > current highest, reserve-price, and `deadline_block` checks are performed host-side
+in `place_bid_v1`, not by the circuit.
 
 ## Security Properties
 
 ### Bid Privacy
-- Bid amounts hidden in escrow commitments
+- Bid amounts are stored in the `Bid` record (`amount`) and committed into `bid_id`; there is no escrow contract holding deposits
 - Bid identities use public key derivation
-- Only winner revealed at close
+- The `escrow_id` field is stored as a raw commitment, but no escrow contract holds deposits
 
 ### Bid Binding
-- `bid_id = H(auction_id, bidder_pub, amount, nonce)`
+- `bid_id = poseidon_hash(DOMAIN_COMMITMENT, auction_id, bidder_pub_x, bidder_pub_y, amount, nonce)`
 - Cannot change bid after placement
 - Cannot copy another bidder's bid
 
 ### No Sniping
-- Deadline-based closing
+- **Requirement**: closing should establish that `deadline_block` was reached.
+- **Current status**: neither `close_auction.zk` nor `close_auction_v1` checks `deadline_block`. The circuit proves only seller key knowledge and `tx_binding`, and `close_auction_v1` checks the seller public key and `Active` state, so a seller can close before the deadline.
 - Last-second bids allowed
 - Explicit seller close required
 
@@ -190,11 +195,14 @@ bid_id = poseidon_hash(auction_id, bidder_pub_x, bidder_pub_y, amount, nonce);
 ## Integration Patterns
 
 ### With PromissoryNote
+The auction integrates with `promissory_note::TransferV1` (0x04) only: `ClaimWinningsV1`,
+`SettleAuctionV1` and `RefundBidV1` each carry exactly one `TransferV1` child whose contract
+id matches the configured promissory-note id and whose value commitment is validated against
+the recorded bid amount. There is no escrow-contract call.
+
 ```rust
-// Winner pays and receives item
-let tx = Transaction::new()
-    .add_call(&escrow_contract, "claim", winner_proof)
-    .add_call(&promissory_note_contract, "transfer", payment_proof);
+// ClaimWinningsV1 / SettleAuctionV1 / RefundBidV1 each have one child:
+// promissory_note::TransferV1 (0x04), validated for contract id and value commitment.
 ```
 
 ### With DAO Governance
@@ -209,7 +217,7 @@ let tx = Transaction::new()
 | Feature | Traditional Auction | On-Chain Auction | DarkWow Auction |
 |---------|--------------------|--------------------|----------------|----------------|
 | Privacy | None | Pseudonymous | Full privacy |
-| Bid hiding | Sealed envelope | Commitment only | Hidden in escrow |
+| Bid hiding | Sealed envelope | Commitment only | Amount stored in `Bid` record, committed into `bid_id` |
 | Trust | Auction house | Smart contract | ZK-verified |
 | Bid binding | Legal | Cryptographic | Cryptographic |
 | Reveal | Live | On-chain | ZK-verified |

@@ -114,16 +114,24 @@ against a locally computed commitment.
 | `RefundV1` | 0x06 | `child.data[0] != 0x04` | promissory_note::TransferV1 |
 | `CancelV1` | 0x07 | `child.data[0] != 0x04` | promissory_note::TransferV1 |
 | `CreateJobWithMilestonesV1` | 0x08 | `child.data[0] != 0x04` | promissory_note::TransferV1 |
+| `ConfirmMilestoneV1` | 0x0a | `child.data[0] != 0x04` | promissory_note::TransferV1 |
 | `InitiateDisputeV1` | 0x0b | `child.data[0] != 0x07` | DAO-Escrow::ProposeClaimV1 |
 | `CreateJobWithCapabilityV1` | 0x0c | `child.data[0] != 0x04` | promissory_note::TransferV1 |
 | `AcceptJobWithCapabilityV1` | 0x0d | `child.data[0] != 0x06` | Identity::VerifyCapabilityV1 |
+| `CreateJobWithMilestonesAndCapabilityV1` | 0x0e | `child.data[0] != 0x04` | promissory_note::TransferV1 |
 
 ### DAO-Escrow → Other Contracts
 
 | Source Function | Opcode | Child Validates | Target Function |
 |---|---|---|---|
 | `PayPremiumV1` | 0x02 | `child.data[0] != 0x04` | promissory_note::TransferV1 |
+| `WithdrawV1` | 0x03 | one child, `child.data[0] != 0x04` | promissory_note::TransferV1 |
+| `EndowmentWithdrawV1` | 0x04 | slot 0 `0x04` (PN) and slot 1 `0x03` when governance active | promissory_note::TransferV1 + MultiSig::FinalizeV1 |
+| `TreasurySpendV1` | 0x05 | slot 0 `0x04` (PN) and slot 1 `0x03` when governance active | promissory_note::TransferV1 + MultiSig::FinalizeV1 |
 | `ProposeClaimV1` | 0x07 | `child.data[0] != 0x03` at slot 0 | MultiSig::FinalizeV1 (the governance approval for *this* claim) |
+| `VoteClaimV1` | 0x08 | `child.data[0] != 0x03` at slot 0 | MultiSig::FinalizeV1 |
+| `ExecuteClaimV1` | 0x09 | `child.data[0] != 0x04` | promissory_note::TransferV1 |
+| `CancelClaimV1` | 0x0d | `child.data[0] != 0x03` at slot 0 | MultiSig::FinalizeV1 |
 
 Three rows stood here until 2026-10-12: two described **retired selectors** —
 `VerifyMemberCapabilityV1` and `ResolveDisputeV1` do not exist in dao_escrow, whose opcode enum

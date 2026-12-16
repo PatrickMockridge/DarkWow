@@ -20,27 +20,42 @@ Mining is covered in [node.md](node.md). If someone sends you DRKW, ask them to 
 a wallet with two notes can spend one while the other is still being scanned. That is the whole of
 the advice the old page wrapped in an alias table.
 
+## Wallet identity and chain peer
+
+Wallet commands are key-bearing: set `WALLET_NAME=<keys.toml section>` and pass `--keys <path>`
+(or set `KEYS_FILE=<path>`). The wallet syncs blocks over P2P from a configured full node, not
+from mining seeds; set the peer and network parameters under
+`[network_config."<network>".net]` in the wallet configuration. The shipped public-testnet profile
+has `peers = []`, and the wallet's sync task skips every tick while no peers are configured:
+
+```toml
+[network_config."darkwow-testnet".net]
+peers = [{ url = "tcp+tls://<full-node-host>:31342" }]
+localnet = false
+magic_bytes = [68, 82, 75, 87]
+```
+
 ## Checking your balance
 
 ```shell
-dwow_wallet wallet balance
+WALLET_NAME=node0 KEYS_FILE=keys.toml dwow_wallet wallet balance
 ```
 
 The wallet reports what it has **scanned**: a balance is the sum of the unspent notes the wallet
 holds for a given asset id, so a wallet that has not scanned the chain reports zero. Run
-`dwow_wallet scan` (or `dwow_wallet scan --reset <height>`) first if you expect a balance and see
-none.
+`WALLET_NAME=node0 KEYS_FILE=keys.toml dwow_wallet scan` (or `scan --reset <height>`) first if you
+expect a balance and see none, after configuring the peer above.
 
 `--porcelain` prints the same data in a machine-readable form:
 
 ```shell
-dwow_wallet wallet balance --porcelain
+WALLET_NAME=node0 KEYS_FILE=keys.toml dwow_wallet wallet balance --porcelain
 ```
 
 ## Sending
 
 ```shell
-dwow_wallet transfer <amount> <asset-id> <recipient> [--spend-hook <id>] [--user-data <hex>] [--half-split]
+WALLET_NAME=node0 KEYS_FILE=keys.toml dwow_wallet transfer <amount> <asset-id> <recipient> [--spend-hook <id>] [--user-data <hex>] [--half-split]
 ```
 
 `asset-id` is the field element identifying the token — for DRKW it is the native token's id. There
@@ -54,8 +69,8 @@ the promissory-note contract and then minted with `IssueV1 (0x02)`. Both go thro
 `dwow_wallet contract invoke`:
 
 ```shell
-dwow_wallet contract invoke <promissory-note-contract-id> register_type
-dwow_wallet contract invoke <promissory-note-contract-id> issue
+WALLET_NAME=node0 KEYS_FILE=keys.toml dwow_wallet contract invoke <promissory-note-contract-id> register_type
+WALLET_NAME=node0 KEYS_FILE=keys.toml dwow_wallet contract invoke <promissory-note-contract-id> issue
 ```
 
 See [promissory_note.md](../contract/promissory_note.md) for the parameters, the five circuits and

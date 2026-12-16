@@ -203,7 +203,7 @@ is flattened to `(x, y)` via `.xy()` because Poseidon operates over
 **Recorded divergences.** PromissoryNote replaces the `PublicKey`(Point)
 primitive with a field-element pubkey (`poseidon_hash(secret)`), a 6-element
 tuple (`promissory_note/src/model/mod.rs:110-156`). The `src/linear` consensus
-layer maintains a **parallel** newtype family — `CoinCommitment`,
+layer maintains a **parallel** newtype family — `Commitment`,
 `TokenCommitment`, `PedersenCoordinate` (`src/linear/src/transaction.rs:49/87/143`)
 — rather than reusing SDK `Commitment`/`AssetId`. `BlockHeader` uses `blake3::Hash`
 for chain-structural trees per §8.2, never the `pallas::Base` `MerkleNode`
@@ -301,19 +301,17 @@ closed. They are recorded so they are tracked, not silently assumed.
    parses `"Prove"` as a valid barb. The emergent-barb tension (§1.2 consequence)
    is closed: `compose` yields `↓prove` because `dleqProof` carries it.
 
-2. **Composition-level distinctness is unproved.** `compositionalDistinction`
-   (`Pareto.lean:108-110`) is a `trivial`/`True` stub. Pareto-efficiency is
-   machine-checked only at the primitive layer; "no accidental unification of
-   *emergent* types" is stated, not proved.
+2. **Composition-level distinctness is unproved.** `compositionalDistinction` was removed from `Pareto.lean` (its `True` conclusion asserted nothing); `Composition.lean`'s `capTypesDistinct` is a `def` and `resourceDistinctness_is_false` refutes resource-level distinctness for the purse pair. Pareto-efficiency is machine-checked only at the primitive layer; "no accidental unification of *emergent* types" is not proved.
 
 3. **The ZK-soundness bridge is a hypothesis, not an axiom — and it is one-directional.**
    `circuitSoundnessBridge` (`Inversion.lean:44-61`) asserted that *every* capability type is
    inhabited, because its antecedent was vacuous; it is **deleted**. It is replaced by
    `capabilityType_of_circuitDerivable (r s) (h : CircuitDerivable r s) : Nonempty (CapabilityType
-   r s)` — a theorem that takes the circuit's existence as a parameter, so it claims nothing until
-   something supplies that parameter. The converse does **not** hold and is not claimed: anonymous
-   credentials, blind signatures and MAC tokens authorize with no proof system at all. What would
-   discharge the hypothesis is the full Halo2 model (§10.6, FUTURE WORK).
+   r s)` — a theorem whose hypothesis is now supplied for the twelve pairs this layer instantiates
+   by `CircuitIndex.lean` under `DisclosureRule` (weaker than the strict property; two pairs are
+   recorded as circuitless). The converse does **not** hold and is not claimed: anonymous
+   credentials, blind signatures and MAC tokens authorize with no proof system at all. The full
+   Halo2 model (§10.6, FUTURE WORK) remains unmodelled.
 
 4. **Manifest → binary binding is pending.** The on-chain manifest hash
    ("Deployooor hardening", `manifest.md:16`) is not yet implemented, so a

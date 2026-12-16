@@ -203,7 +203,8 @@ All of them are in **`src/DarkFi/Axioms.lean`** and nowhere else. Each carries f
 
 **Two rows left this table on 2026-09-24, and they left for different reasons — which is the
 distinction to keep.** `reward_monotone` was **discharged by proof**: it is
-`Emission.reward_nonincreasing` now, and this file's row was stale from the moment that landed.
+`reward_nonincreasing` now (the file declares no namespace), and this file's row
+was stale from the moment that landed.
 `NoFreeInstances` was **deleted**, its premise relocated into `Capability.Inversion.CircuitDerivable`
 as a computation over a circuit's transcribed data; **the rule now proved there is weaker than the
 axiom's name**, and `Axioms.lean`'s DISCHARGED entry and `OBL-T7` both say by how much (the checker
@@ -340,7 +341,7 @@ depends on them. `DarkFi.HAZOP.Elevated` records each one and collects them as
   a real circuit it is no extra obligation, because the chip enforces the bound
   (`Comparison.range_check_64_is_bounded`). Measured after the change: 705 theorems, every budget
   matching its axiom set, the two new ones at budget 0 as annotated, and no theorem a tautology.
-- **Nothing below is a claim about a build you have not run.** `scripts/lean-build.sh build DarkFi Transcribed` completes clean
+- **Nothing below is a claim about a build you have not run.** `scripts/lean-build.sh build DarkFi Transcribed CircuitIndex` completes clean
   as of 2026-09-22 (no errors, no warnings — see "What the build currently says" above), but the
   build is what makes every statement below true, so run it before quoting any of them.
 - **The ρ-calculus is mechanized; its α-rule is not.** `Semantics/` defines the syntax, structural
@@ -604,24 +605,24 @@ depends on them. `DarkFi.HAZOP.Elevated` records each one and collects them as
   with the tie to `pasta_curves` as a budget-0 theorem (`pallasModulus_eq_pasta_curves`) and the
   old value's compositeness proved (`oldPallasModulus_was_composite`). `pallasPrime` is now a true
   statement that remains unproved. See `verification-hazop.md`, "The assumption that was false".
-- **The emission policy is only partly proved.** `reward` *is* a definition now, transcribed from the
-  implementation (`Emission.lean`, from `src/sdk/src/blockchain.rs:1032-1069`), and `reward_tail_floor`
-  proves it never falls below `TAIL_REWARD` from genesis on. What is **not** proved is that it never
-  *increases*: `Axioms.reward_monotone` assumes that, and `Emission.lean`'s `RewardNonIncreasing` states
-  it with no theorem attached. It is not a missing routine — the exponentiation-by-squaring loop
-  truncates at every squaring, so the cumulative error in the decay passes the local gap once the
-  exponent exceeds about 5.5·10⁴ and no absolutely-bounded sandwich survives the middle range; a proof
-  has to compare the errors of *adjacent* exponents, which nearly cancel. Measured non-increasing
-  exhaustively over `e ∈ [0, 3·10⁵]` and over 200 000 sampled exponents in `[1, 3.4·10⁷]`, and
-  kernel-checked for the first step (`reward_nonincreasing_first_step`) — **checked over a range, not
-  proved.** Two of the five ruled-out routes are machine-checked rather than argued
-  (`fixedPowDecayGo_step_bound_is_false`, `fpMul_nested_bound_is_false`, each with a witness off by
-  one), and a kernel check over a useful range is not available either: a fuel-indexed restatement of
-  the loop was tried and abandoned, because a range check costs about 1.8s per 500 blocks and **aborts
-  with a kernel stack overflow** between 500 and 2000, against the 3·10⁵ exponents the scan covers.
-  `total_supply_theorem` does not reach it: it proves a running total equals the sum of a schedule *for
-  every* schedule. `MAX_SUPPLY` and `total_reward_bounded` are deleted rather than
-  declared, and `doc/src/arch/genesis.md` no longer presents a supply cap as a Lean result.
+- **The emission policy is proved, including non-increase.** `reward` *is* a definition, transcribed
+  from the implementation (`Emission.lean`, from `src/sdk/src/blockchain.rs:1032-1069`; the file
+  declares no namespace, so `reward_nonincreasing` is bare rather than `Emission.reward_nonincreasing`).
+  `reward_tail_floor` proves it never falls below `TAIL_REWARD` for `1 ≤ h`, and `reward_nonincreasing`
+  (budget 1) proves `reward h₂ ≤ reward h₁` for `1 ≤ h₁ ≤ h₂`. `rewardNonIncreasing : RewardNonIncreasing`
+  is proved from it, and `reward_monotone` in `Axioms.lean` is a theorem re-export, not an assumption.
+  The exponentiation-by-squaring loop truncates at every squaring, so the proof compares the errors of
+  *adjacent* exponents, which nearly cancel. The earlier checks remain as checks, not the proof:
+  measured non-increasing exhaustively over `e ∈ [0, 3·10⁵]` and over 200 000 sampled exponents in
+  `[1, 3.4·10⁷]`, and kernel-checked for the first step (`reward_nonincreasing_first_step`). Two of the
+  five ruled-out routes are machine-checked rather than argued (`fixedPowDecayGo_step_bound_is_false`,
+  `fpMul_nested_bound_is_false`, each with a witness off by one), and a kernel check over a useful range
+  is not available either: a fuel-indexed restatement of the loop was tried and abandoned, because a
+  range check costs about 1.8s per 500 blocks and **aborts with a kernel stack overflow** between 500
+  and 2000, against the 3·10⁵ exponents the scan covers. `total_supply_theorem` does not reach it: it
+  proves a running total equals the sum of a schedule *for every* schedule. `MAX_SUPPLY` and
+  `total_reward_bounded` are deleted rather than declared, and `doc/src/arch/genesis.md` no longer
+  presents a supply cap as a Lean result.
 - **No verified compiler from `.zk` files.** The ZKAS compiler produces Halo2 circuits; there is
   no formal semantics for the ZKAS language in Lean4.
 
@@ -632,9 +633,9 @@ depends on them. `DarkFi.HAZOP.Elevated` records each one and collects them as
 # proofs/lean itself, and it is not a convenience wrapper but the only thing between an unbounded
 # elaboration and this machine. Read "Never call `lake` directly" below before using it.
 
-# Type-check the proofs. BOTH targets are required: `DarkFi` is the library, and `Transcribed` is a
-# library of its own, deliberately not on `DarkFi`'s path.
-scripts/lean-build.sh build DarkFi Transcribed
+# Type-check the proofs. All THREE targets are required: `DarkFi` is the library, `Transcribed`
+# is the circuit transcription (not on `DarkFi`'s path), and `CircuitIndex` imports `Transcribed`.
+scripts/lean-build.sh build DarkFi Transcribed CircuitIndex
 
 # The assumption boundary: no sorry/admit, every assumption in Axioms.lean with its four
 # fields, every theorem annotated with its budget, no native_decide anywhere, no tautology,
@@ -656,7 +657,7 @@ scripts/lean-build.sh --stream env lean --run src/CheckAxioms.lean
 # shown to fail is a claim rather than a check.
 python3 script/check_lean_axioms.py --self-test
 
-# The Orchard-class rule over the 180 .zk circuit sources — a separate boundary.
+# The Orchard-class rule over the 177 .zk circuit sources — a separate boundary.
 bash scripts/check-circuit-instance-derivation.sh
 ```
 
@@ -885,13 +886,13 @@ proofs/lean/
 To add a new primitive type:
 1. Define it in `Capability/Types.lean` with its barb set
 2. Add it to `allPrimitiveTypes`
-3. `scripts/lean-build.sh build DarkFi Transcribed` — Pareto-efficiency is automatically checked for all new pairs
+3. `scripts/lean-build.sh build DarkFi Transcribed CircuitIndex` — Pareto-efficiency is automatically checked for all new pairs
 
 To add a new capability type:
 1. Define `Resource` (required barbs) and `Action` in `Capability/Composition.lean`
 2. Construct `CapabilityType` with `primitives` list and `coversBarbs` proof
 3. Add an `IO.println` check to the `#eval do` block
-4. `scripts/lean-build.sh build DarkFi Transcribed` — the `coversBarbs` proof is checked by the Lean4 kernel
+4. `scripts/lean-build.sh build DarkFi Transcribed CircuitIndex` — the `coversBarbs` proof is checked by the Lean4 kernel
 
 To add a new ZK opcode proof:
 1. Model the constraint equations in `Gadgets.lean` or `Comparison.lean`

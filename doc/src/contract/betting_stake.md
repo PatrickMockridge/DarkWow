@@ -4,8 +4,9 @@ A composable contract that allows capital providers to stake against betting con
 
 ## Composition
 
-**Not implemented as described.** The crate defines `BETTING_STAKE_PURSE_CONTRACT_ID` and
-writes it to its info tree, but no entrypoint calls Purse. `StakeV1` and `UnstakeV1` each
+**Not implemented as described.** The crate defines `BETTING_STAKE_PURSE_CONTRACT_ID` but
+never writes it to the info tree or uses it; `init_contract` seeds only the promissory-note
+contract id, and no entrypoint calls Purse. `StakeV1` and `UnstakeV1` each
 require exactly **one** child, `promissory_note::transfer_v1 (0x04)` — the value moves as a
 promissory-note transfer, not as a Purse deposit or withdrawal.
 
@@ -88,7 +89,7 @@ struct Stake {
     table_id: pallas::Base,
     staker_pub: PublicKey,
     original_amount: u64,
-    current_amount: u64,           // Decreases with losses
+    current_amount: u64,           // Reset to 0 on unstake; losses accrue in table.accumulated_losses
     accumulated_earnings: u64,
     created_at: u64,
     unstake_requested_at: Option<u64>,
@@ -131,10 +132,13 @@ Different games have different risk profiles:
 
 ### Loss Absorption
 
-When bets pay out, losses are distributed proportionally:
+Losses are aggregated on the table rather than updated per stake. `UpdateRiskV1` computes
+a table-level loss and accumulates it in `TableStakeRegistry`; an individual staker's share is
+applied at withdrawal time from the table's accumulators:
 
 ```
-staker_loss_i = payout × (stake_i / total_stake)
+stake_share_bp = stake.current_amount × 10000 / table.total_stake
+staker_loss_i  = table.accumulated_losses × stake_share_bp / 10000
 ```
 
 If total losses exceed total stake, stakers are wiped out (no clawback from contract).
@@ -147,13 +151,17 @@ Betting contracts call `UpdateRiskV1` after settlement:
 1. Bet settles (player wins or loses)
 2. If player wins:
    - payout_amount = winnings
-   - house_share = payout × (1 - house_edge)
-   - staker_loss = payout - house_share
+   - house_share = caller-supplied params.house_share
+   - staker_loss = payout_amount - params.house_share   (saturating_sub)
+   - house_edge_earnings = payout_amount × table.house_edge_bp / 10000
 3. Staking contract updates:
-   - table.accumulated_earnings += house_share
+   - table.accumulated_earnings += house_edge_earnings
    - table.accumulated_losses += staker_loss
-   - table.total_stake -= staker_loss
+   - table.total_stake -= staker_loss                   (saturating_sub)
 ```
+
+`UpdateRiskV1` does not compute `house_share = payout × (1 - house_edge)`; the caller supplies
+`params.house_share`, and earnings are computed from the table's `house_edge_bp`.
 
 ## Capital Efficiency
 

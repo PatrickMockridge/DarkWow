@@ -44,7 +44,7 @@ Oracles bridge the gap between external data sources and on-chain contract logic
 
 - **Oracle pushes**: Oracle operator actively pushes data values to their feed
 - **On-chain storage**: Values stored on-chain for verifiable access
-- **Attestation**: Oracle creates attestations for specific values
+- **Attestation**: Oracle authorizes an attestation reference for specific values; the Attestation contract creates the record separately
 - **Consumption**: Other contracts consume attestations via attestation contract
 
 ### Pull Model (Alternative)
@@ -100,9 +100,9 @@ pub struct PushValueParamsV1 {
 }
 ```
 
-### Attestation Creation
+### Attestation Authorization
 
-Oracle creates attestations for specific values:
+Oracle authorizes attestations for specific values (the Attestation contract creates the record separately):
 ```rust
 pub struct AttestValueParamsV1 {
     pub proof: Vec<u8>,
@@ -131,7 +131,7 @@ Before this (OBL-Z9/Z10), `push_value_v1` looked the oracle up, checked `is_acti
 
 ## Integration with Attestation
 
-The oracle contract integrates with the [Attestation Contract](./attestation.md) for verifiable data claims:
+`AttestValueV1` does not create an attestation record or call the [Attestation Contract](./attestation.md): it authorizes the oracle commitment, checks `predicate <= 2`, consumes the nullifier, and emits `attestation_id` in its update. Any attestation record must be created by a separate Attestation-contract call. The flow below illustrates the intended interaction:
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -170,8 +170,8 @@ The oracle contract integrates with the [Attestation Contract](./attestation.md)
 |----------|--------|-------------|
 | `RegisterOracleV1` | 0x00 | Register a new oracle operator |
 | `PushValueV1` | 0x01 | Push a data value on-chain |
-| `AttestValueV1` | 0x02 | Create an attestation with predicate |
-| `PushValueCommitmentV1` | 0x03 | Push a committed value (reveal later) |
+| `AttestValueV1` | 0x02 | Authorize an attestation with predicate; emits `attestation_id` (no record created) |
+| `PushValueCommitmentV1` | 0x03 | Authorize a commitment proof and consume its nullifier; the commitment itself is not stored by the contract |
 | `AggregateV1` | 0x04 | Aggregate multiple oracle values |
 | `SetOracleActiveV1` | 0x05 | Activate or deactivate an oracle operator (ZK since OBL-Z10) |
 
@@ -280,9 +280,11 @@ so a value cannot be pushed, and a feed cannot be deactivated, by anyone else. W
 **true**, because the operator is the only party who can attest to an off-chain fact. Authority is
 cryptographic; accuracy is a trust assumption about the operator, and no opcode can change that.
 
-The consuming contracts' limitation is separate and still open: `darkbet_exchange` and
-`insurance_market` accept an `oracle_signature` they never verify, so a consumer that reads a
-signature field rather than this contract's own record is trusting its caller.
+The consuming contracts' limitation is separate and still open: `darkbet_exchange` accepts an
+`oracle_signature` it never verifies; `insurance_market`'s `ResolveClaimParamsV1` accepts an
+`attestation: Vec<u8>` it never verifies (and overwrites `claim.attestation` with an empty
+vector), so a consumer that reads a signature or attestation field rather than this contract's
+own record is trusting its caller.
 
 **Required**: A `SchnorrVerify` opcode is needed for proper on-chain signature verification inside
 ZK circuits. This is tracked in the [Security Analysis](../arch/security-analysis.md).

@@ -11,6 +11,8 @@ family whose composition is implemented — `drain_protection`, `betting_stake`,
 - **Purse**: Fund requires two children — `promissory_note::transfer_v1 (0x04)` and `Purse::DepositV1 (0x01)` — to lock the escrowed amount. The Purse contract tracks the balance via Pedersen commitment, so the escrow needs no value arithmetic of its own.
 - **Box** (×1): the seller holds a claim Box and Claim calls `Box::TakeV1` to consume it. The Box contract handles nullifier replay internally. There is no refund Box: `RefundV1` requires exactly **one** child, `promissory_note::transfer_v1 (0x04)`, and takes no Box. **The claim Box is named by a one-way tag, not by its contents preimage**: `TakeV1` publishes `box_tag = poseidon(4, box_id, contents_commit)`, and `ClaimV1` derives the claim Box's id from the escrow's own `id`/`value` (`CLAIM_BOX_ID_DOMAIN`) and its tag from that id and the escrow's `claim_box_contents`, then compares. A different box carrying a chosen contents commitment is refused; neither the id nor the contents is published, though a party that can derive the escrow's public create params can compute the link, so this is a pseudonym and not secrecy.
 
+Implementation gap: in `escrow_fund_process_instruction_v1`, the two children are checked only for count, selectors (`0x04`, `0x01`) and contract ids; the child params are not decoded and `validate_child_value_commit` is not called, so nothing verifies that the children lock `escrow.value`. The stated requirement that the children lock the escrowed amount stands unmet.
+
 See [Purse](purse.md) and [Box](box.md) for the genesis primitives.
 
 ## The Problem: Trust in Commerce
@@ -155,11 +157,20 @@ Proves the buyer legitimately refunds:
 - **Public inputs** (in `constrain_instance` order): `escrow_id`, `timeout`, `current_block`, `buyer_pub_x`, `buyer_pub_y`, `spent_nullifier`, `tx_binding`, `tx_nonce`
 - **Private inputs**: `buyer_secret`, `tx_commitment`
 - **Verification**:
-  1. `less_than_strict(timeout, current_block)` — timeout passed
-  2. `buyer_pub = buyer_secret * G` matches escrow.buyer_pubkey
-  3. `spent_nullifier = poseidon_hash(DOMAIN_NULLIFIER, escrow_id, buyer_secret)`
+  1. `buyer_pub = buyer_secret * G` matches escrow.buyer_pubkey
+  2. `spent_nullifier = poseidon_hash(DOMAIN_NULLIFIER, escrow_id, buyer_secret)`
+  3. timeout is **not** proved in-circuit; the host enforces `current_block >= escrow.timeout` in `escrow_refund_process_instruction_v1`
 
-**All four circuits end with `tx_binding`, `tx_nonce`** — the last two instances, in that order.
+### cancel.zk
+
+Proves the buyer legitimately cancels before funding:
+- **Public inputs** (in `constrain_instance` order): `escrow_id`, `buyer_pub_x`, `buyer_pub_y`, `cancel_nullifier`, `tx_binding`, `tx_nonce`
+- **Private inputs**: `buyer_secret`, `tx_commitment`
+- **Verification**:
+  1. `buyer_pub = buyer_secret * G` matches the public inputs (and the entrypoint checks it against escrow.buyer_pubkey)
+  2. `cancel_nullifier = poseidon_hash(DOMAIN_NULLIFIER, escrow_id, buyer_secret)`
+
+**All five circuits end with `tx_binding`, `tx_nonce`** — the last two instances, in that order.
 The layouts above omitted the pair (`OBL-C198`).
 
 ## Opcode Requirements
@@ -171,19 +182,15 @@ The layouts above omitted the pair (`OBL-C198`).
 | `create_escrow.zk` | `poseidon_hash`, `ec_mul_base`, `ec_get_x`, `ec_get_y`, `constrain_equal_base` | Existing |
 | `fund.zk` | `ec_mul_short`, `ec_mul`, `ec_add`, `ec_get_x`, `ec_get_y` | Existing |
 | `claim.zk` | `ec_mul_base`, `poseidon_hash`, `constrain_equal_base` | Existing |
-| `refund.zk` | `less_than_strict`, `ec_mul_base`, `poseidon_hash`, `constrain_equal_base` | Existing (constrain-only) |
+| `refund.zk` | `ec_mul_base`, `ec_get_x`, `ec_get_y`, `poseidon_hash`, `constrain_equal_base` | Existing |
 
-The `refund.zk` circuit uses `less_than_strict(timeout, current_block)` which is a **constrain-only** opcode — it constrains `current_block > timeout` without producing a usable output value. This is sufficient because the block proposer reveals `current_block` and the circuit simply verifies it's greater than `timeout`.
+The `refund.zk` circuit does not prove the timeout; the host enforces `current_block >= escrow.timeout` in `escrow_refund_process_instruction_v1`.
 
 ## Reasoned Opcodes
 
 ### `LessThanStrict(a, b)` (Constrain-Only)
 
-**Purpose**: Constrains `a < b` without returning a value
-**Used in**: `refund.zk` for timeout verification
-
-**Why it's sufficient here**:
-The refund circuit only needs to verify `current_block > timeout`. It doesn't need to compute or return how much time remains. The `LessThanStrict` opcode constrains the relation without producing an output — exactly what we need.
+Not used by the escrow circuits: `refund.zk` previously carried `less_than_strict(timeout, current_block)`, but both operands were prover-supplied witnesses and the timeout is enforced by the host (`current_block >= escrow.timeout` in `escrow_refund_process_instruction_v1`).
 
 **See also**: [zkVM Primitive Layer](../arch/zk/zkvm_primitives.md) for the full mathematical reasoning behind comparison opcodes.
 
@@ -243,7 +250,8 @@ src/contract/escrow/
 │   ├── create_escrow.zk  # Commitment creation
 │   ├── fund.zk           # Value commitment
 │   ├── claim.zk          # Seller claim
-│   └── refund.zk         # Buyer refund (with timeout)
+│   ├── refund.zk         # Buyer refund (with timeout)
+│   └── cancel.zk         # Buyer cancel before funding
 ├── src/
 │   ├── client/              # Builder structs
 │   ├── entrypoint.rs        # WASM entrypoint
@@ -279,7 +287,7 @@ The `spent_nullifier = H(escrow_id, secret)` ensures:
 - The first one to be finalized wins
 
 ### Timeout Integrity
-`LessThanStrict(timeout, current_block)` ensures:
+The host enforces `current_block >= escrow.timeout` in `escrow_refund_process_instruction_v1`:
 - Buyer cannot refund before timeout
 - Seller cannot be prevented from claiming before timeout
 - Block proposers cannot manipulate `current_block` (they're authenticated)
@@ -302,14 +310,14 @@ Pedersen commitment `C = value * G + blind * H` ensures:
 
 ## Implementation Status
 
-**Full MVP** — All 6 functions and 4 ZK circuits implemented, compiled, and functional.
+**Full MVP** — All 6 functions and 5 ZK circuits implemented, compiled, and functional.
 
 | Circuit | Binary | Status |
 |---------|--------|--------|
 | `create_escrow.zk` | `create_escrow.zk.bin` | Compiled — commitment formation verified in-circuit |
 | `fund.zk` | `fund.zk.bin` | Compiled — Pedersen value commitment verified |
 | `claim.zk` | `claim.zk.bin` | Compiled — seller secret proof + nullifier derivation |
-| `refund.zk` | `refund.zk.bin` | Compiled — timeout check + buyer secret proof + nullifier |
+| `refund.zk` | `refund.zk.bin` | Compiled — buyer secret proof + nullifier (timeout checked by host) |
 | `cancel.zk` | `cancel.zk.bin` | Compiled — buyer cancels before funding |
 
 ### What's Done

@@ -260,8 +260,8 @@ proofs of the shipped circuits, and an earlier version of this document said the
 
 **Taught by.** Lesson 16; Orchard lesson 20; HAZOP RC1 (sub-classes A and E), RC2; old `RC-A`
 (reference-defect half), `RC-I`; HAZOP `pattern1_free_instance`, `pattern2_zero_cond`,
-`pattern6_bool_check_u64`, `pattern7_missing_range`. Open residue: `OBL-Z16` (fifteen sites),
-`OBL-Z17` (the authorization primitive itself), `OBL-Z6`.
+`pattern6_bool_check_u64`, `pattern7_missing_range`. Not open residue: `OBL-Z16` is settled,
+`OBL-Z17` is restated in `decisions.md`, and `OBL-Z6` is a decision in `decisions.md`.
 
 ---
 
@@ -417,7 +417,8 @@ sites are the bug.
 
 **Taught by.** Lessons 10, 12, 13, 21, 22 (both), 24, 25; HAZOP RC5; old `RC-C` (propagation),
 `RC-G` (partly), `RC-I`, `RC-D` (deployment half); HAZOP `pattern1` (redundant/declared instances).
-Open residue: `OBL-Z1`, `OBL-Z5`, `OBL-Z8`, `OBL-Z13`.
+Residue is no longer open: `OBL-Z1` is settled, `OBL-Z5` is a decision, `OBL-Z8` is accepted and
+`OBL-Z13` is a decision (see `verification-hazop.md` and `decisions.md`).
 
 ---
 
@@ -452,8 +453,8 @@ follow it. For every `take_*`/`remove`/`delete`, list the fallible operations th
 every merge of concurrent write sets, state what happens on a duplicate key.
 
 **Taught by.** Old `RC-B`; HAZID RC4; lesson 19 — and the coinbase-maturity instance of it is now
-*closed*: the check at `src/linear/src/chain_state.rs:1167` precedes every `apply_batch` at
-`:1380-1389`, both inside `connect_block`. The register records the closure so it is not re-carried.
+*closed*: the check at `src/linear/src/chain_state.rs:1272` precedes every `apply_batch` at
+`:1626-1635`, both inside `connect_block`. The register records the closure so it is not re-carried.
 
 ---
 
@@ -498,12 +499,14 @@ solve a verification problem, the answer is to use the commitments you already h
 And for any shielded asset: **ask whether a circuit bug allowing unbounded minting would be
 detectable.** If not, the asset needs a cumulative commitment chain independent of any single
 circuit. The test is not "has the circuit been reviewed?" — Orchard's was reviewed for four years.
-NativeToken's answer is the Pedersen cumulative chain `S_H = S_{H-1} + C_H`, verified two independent
-ways: the `Mint_V2` circuit constrains `ec_add(S_{H-1}, C_H) == S_H` (depends on Halo2 soundness),
-and any node can check the identity in pure Pedersen arithmetic via the
-`blockchain.get_cumulative_supply` RPC without verifying a proof (depends on Pedersen binding). To
-hide inflation an attacker must break both simultaneously. The burden of proof falls on the miners
-extending the chain, whose rewards are public — not on private users.
+NativeToken's answer is the Pedersen cumulative chain `S_H = S_{H-1} + C_H`. For block rewards it
+is enforced by the plaintext `PoWRewardV1` WASM entrypoint (`pow_reward_v1`), which checks the
+expected emission, the cumulative blind and total supply, and the `S_H` arithmetic; `Mint_V2` is
+used for shielded mint outputs. The stored chain is observable through
+`blockchain.get_cumulative_supply`, which returns the latest `S_H`, blind and total supply and
+reconciles the total against the emission schedule, so an observer can check the identity without
+verifying a proof. The burden of proof falls on the miners extending the chain, whose rewards are
+public — not on private users.
 
 **Detection.** For every value transformation in a contract: is the relationship constrained
 in-circuit, or asserted by the client? For every parent that moves value via a child: is the child's
@@ -761,14 +764,13 @@ contract ID and relevant keys.
 > (`unwrap_or([0u8; N])` PoW bypass), `H3` (`Scalar::from_repr().unwrap()`), `H4` (precision loss),
 > `M1–M7` (mutex poison, daemon/miner/client unwraps).
 >
-> **As of 2026-10-11 the collision is historical (`F-189`).** Every production `.expect()` on a
-> RandomX hash has been retired for a typed error — the genesis and sync paths in
-> `bin/dwowd/src/lib.rs`, and the mining RPC in `bin/dwowd/src/rpc/miner.rs` — so no `#[expect]`
-> cites `C1` as a licence any more. The citation was backwards while it lasted: the finding says
-> those sites make the node panic, so citing it dispensed with the hazard by naming it. What
-> remains of the collision is this note, and the distinction it draws is still worth keeping if
-> the tiers are ever cited again. The surviving `.expect()`/`.unwrap()` calls on that function are
-> in test code, where the invariant is the test's own setup.
+> **The collision is live.** Ten `#[expect(…, reason = "RandomX hash failure surfaces via panic
+> (see safety.md C1)")]` sites remain in `bin/dwowd/src/rpc/miner.rs`, `rpc/stratum.rs`,
+> `rpc/mm_rpc.rs`, `registry/model.rs` and `proto/linear_broadcast.rs`. They have not been retired
+> for typed errors, and the citation still treats `C1` as a licence. The citation is backwards: the
+> finding says those sites make the node panic, so citing it dispenses with the hazard by naming
+> it. The distinction between this finding and the later unwrap-audit tier remains worth keeping
+> if the tiers are cited again.
 
 **Detection.** `cargo clippy` with the two denies above is the instrument. Beyond it: is every
 `Result` from a host function propagated or explicitly matched? Does any `Err` path share the
@@ -935,8 +937,9 @@ contract's state space does not merge into another's.
 
 Enforced by architectural review, not by the compiler. Formal material:
 `proofs/lean/src/DarkFi/Combinatorial/` (`StateSpace`, `Transitions`, `ComplexityJump`,
-`CompositionBounds`, `Limits`, `CeilingDerivation`, `GeneralTheorem`, `Combinations`), core Lean 4
-with zero Mathlib. The full L1 type system — trajectory identification, barb ordering under N^K,
+`CompositionBounds`, `Limits`, `CeilingDerivation`, `GeneralTheorem`, `Combinations`); six use core
+Lean 4, while `Combinations.lean` imports Mathlib directly and `CompositionBounds.lean` imports
+`DarkFi.Axioms` (which imports Mathlib). The full L1 type system — trajectory identification, barb ordering under N^K,
 additive composition, nominal L1 domain types, combinatorial error theory — is normative in
 [contract-wasm-type-system.md Part C](../../arch/contract-wasm-type-system.md).
 
@@ -992,9 +995,9 @@ with no exposed operand) plus a verify-side falsifier. *Taught by* the leaf-owne
 a witness-derived *public input* must be a params field — and it is the sentence that gets over-read:
 a value that is neither a `constrain_instance` target nor read by the host has no business on the wire
 at all. It travels in the AEAD note (§C.8.1) or comes from the caller's own record. *Detected by*
-`scripts/check-l1-wire-conformance.sh`, whose declarations **expire** — a declared leak that stops
-appearing fails the gate, so the count is the measure. *Taught by* the wire finding (`OBL-C145`): 22
-slots, 12 retired.
+`scripts/check-l1-wire-conformance.sh`, whose declarations **expire** — `DECLARED` is empty since
+2026-10-21, so a declared leak that stops appearing fails the gate. *Taught by* the wire finding
+(`OBL-C145`): 22 slots were declared in total, and all are retired.
 
 **L1-3. A value the circuit binds must be *determined*, not merely checked.** A parameter the circuit
 echoes is a freedom the caller keeps. The successor nonce is the worked case: Purse derived it in
@@ -1017,8 +1020,9 @@ the wallet identifying trajectories "by trial-decrypting AEAD notes on the new M
 §C.8.2 requires `nullifier`, `merkle_root` and `leaf_position` in the note — without them a note is
 trajectory-ambiguous. A note field can only be filled from a value of its declared type
 (`encode_params_values` refuses the rest), which is a real constraint on the wire rather than a
-formality: a `u64` balance cannot be sourced from a circuit's `Base` witness, and that is what still
-holds three declared slots per purse circuit. *Detected by* comparing each `note_schema` against
+formality: a `u64` balance cannot be sourced from a circuit's `Base` witness. Purse's six declared
+slots were retired on 2026-09-28: balances are read from `note:value` and the old and new balance
+arguments are no longer parameters. *Detected by* comparing each `note_schema` against
 §C.8.2 and against what the circuits can yield. *Taught by* the note work (`OBL-C145`).
 
 **L1-6. An anonymity count is a claim about the transcript, not about the tree.** `T = N^K` is an

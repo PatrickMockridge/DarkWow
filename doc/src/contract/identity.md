@@ -99,7 +99,11 @@ Two things this is not. It is not a proof that capability-based authorization is
 possessing a ZK proof system — that was the false `iff`. And it is not formalized: the Lean
 statement in `proofs/lean/src/DarkFi/Capability/Inversion.lean` takes the existence of a
 derivable circuit as a hypothesis (`CircuitDerivable`) and proves the type-level consequence.
-The ZK half is the uninterpreted obligation `Axioms.NoFreeInstances`.
+The ZK half is not mechanized in Lean: the obligation formerly called
+`Axioms.NoFreeInstances` is now the `noFreeInstances : DisclosureRule` field of
+`CircuitDerivable` over transcribed circuit statements (inhabited by `CircuitIndex.lean` for
+twelve pairs under the weaker disclosure rule), and the Halo2 constraint-system semantics remain
+unmodelled.
 
 Applied to the voting booth example: the predicate P is "holder is registered
 in District 7," the witness w is your voter registration credential, and the
@@ -340,7 +344,7 @@ notes, matching multisig's non-note capability shape.
 
 
 - [O-Cap Architecture](../arch/ocap.md)
-- [DAO-Escrow Contract](dao_escrow.md) — primary consumer of O-Cap verification
+- [Labor Market](labor_market.md), [Tender](tender.md) and [Insurance Market](insurance_market.md) — callers of `VerifyCapabilityV1`; `dao_escrow` does not make that call
 - [Tau Task Delegation](../misc/tau-delegation.md) — Authorization Inversion with O-Cap
 - [Composability](composability.md) — Cross-contract call mechanism
 - [ZK Verified Competency DAGs](https://technologytruth.substack.com/p/zk-verified-competency-dags)

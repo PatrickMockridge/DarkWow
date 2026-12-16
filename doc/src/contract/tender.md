@@ -43,7 +43,7 @@ Unlike a standard auction where only price matters, sealed bid tendering allows:
 
 ## Attestation Integration
 
-The tender uses the [Attestation Contract](./attestation.md) for competency verification:
+**Not implemented as described.** Tender carries `attestation_id` on the `Tender` and `claim_id` on the `Bid` but does not call or verify the [Attestation Contract](./attestation.md); the only child-call check is `SubmitBidWithCapabilityV1`'s requirement of one `Identity::VerifyCapabilityV1` (0x06) child. The flow below illustrates the intended interaction:
 
 ```
 ┌─────────────────────────────────────────────────────────────────────────────┐
@@ -114,6 +114,8 @@ no timeout handler that writes it, so an unrevealed bid stays `Sealed` rather th
 
 ### With Attestation
 
+**Note:** The Tender contract does not make these Attestation calls or verify `claim_id`; it only stores `attestation_id` and `claim_id`. The example describes the Attestation contract's own API.
+
 Workers prove competency via attestation claims:
 ```rust
 // Requester creates attestation for competency requirements
@@ -140,18 +142,12 @@ let bid = SubmitBidParamsV1 {
 
 ### With Labor Market
 
-Winner creates job via labor market:
-```rust
-// After tender awarded:
-let job = CreateJobBuilder::new()
-    .employer(requester_pubkey)
-    .worker(winner_pubkey)
-    .specification(tender.specification)
-    .attestation_id(tender.attestation_id)
-    .payment(winning_bid_amount)
-    .deadline(tender.delivery_deadline)
-    .build()?;
-```
+There is no `CreateJobBuilder` in the codebase. Job creation is built from
+`labor_market::client::create_job::{CreateJobV1CallData, create_job_v1_proof}` and
+`CreateJobParamsV1`; `create_job_v1` requires two children — `promissory_note::TransferV1`
+(0x04) and `Attestation::CheckAttestationV1` (0x0d) — and binds `employer_pub_x/y` and
+`attestation_id` in ZK. The employer creates the job; the `Job` record stores the
+employer/worker public keys and `payment_amount` in plaintext alongside `payment_commit`.
 
 ### With Tau
 
@@ -214,9 +210,10 @@ pub struct Bid {
     pub version: u8,
     pub id: BidId,
     pub tender_id: TenderId,
-    pub bidder_pubkey: PublicKey,
+    pub bidder_pub_x: pallas::Base,
+    pub bidder_pub_y: pallas::Base,
     pub amount: u64,
-    pub claim_id: pallas::Base,         // Attestation claim proving competency
+    pub claim_id: pallas::Base,         // Stored; not verified by tender
     pub encrypted_payload: Vec<u8>,     // Encrypted bid details
     pub state: BidState,
     pub revealed_amount: Option<u64>,
@@ -236,13 +233,15 @@ pub enum BidState {
 
 ### submit_bid.zk
 
-**Purpose**: Submit sealed bid with attestation claim
+**Purpose**: Bind the bidder key and `bid_id` for a sealed bid
 
 **Public Inputs**:
-- `tender_id`
-- `bid_id`
 - `bidder_pub_x`
 - `bidder_pub_y`
+- `tender_id`
+- `bid_id`
+- `tx_binding`
+- `tx_nonce`
 
 **Witnesses**:
 - `bidder_secret`
@@ -252,26 +251,41 @@ pub enum BidState {
 **Circuit**:
 ```zk
 bidder_pub = ec_mul_base(bidder_secret, NULLIFIER_K);
-# Verify bidder public key matches
-# Compute bid ID
-bid_id = poseidon_hash(tender_id, bidder_pub, amount, nonce);
-# claim_id is verified by attestation contract
+# Verify derived bidder_pub_x/y match the public inputs
+range_check(64, amount);
+bid_id = poseidon_hash(DOMAIN_COMMITMENT, tender_id, bidder_pub_x, bidder_pub_y, amount, bid_nonce);
+# Constrain bidder_pub_x, bidder_pub_y, tender_id, bid_id, tx_binding, tx_nonce
 ```
+
+`claim_id` is not checked by the circuit.
 
 ### reveal_bid.zk
 
 **Purpose**: Reveal sealed bid amount
 
+**Requirement**: reveal must respect `reveal_deadline`.
+
+**Current status**: Neither `reveal_bid.zk` nor `reveal_bid_v1` checks `reveal_deadline`. The
+circuit proves bidder key knowledge, range-checks `revealed_amount` as 64-bit, and exposes
+`tender_id`, `bid_id`, `revealed_amount`, bidder coordinates and tx binding; `reveal_bid_v1`
+checks only state, nullifier, and `revealed_amount == bid.amount`.
+
 **Public Inputs**:
 - `tender_id`
 - `bid_id`
 - `revealed_amount`
+- `bidder_pub_x`
+- `bidder_pub_y`
+- `tx_binding`
+- `tx_nonce`
 
 **Circuit**:
 ```zk
-# Verify bid was submitted
-# Verify reveal deadline not passed
-less_than_strict(current_block, reveal_deadline);
+bidder_pub = ec_mul_base(bidder_secret, NULLIFIER_K);
+# Verify derived bidder_pub_x/y match the public inputs
+range_check(64, revealed_amount);
+# Constrain tender_id, bid_id, revealed_amount, bidder_pub_x/y, tx_binding, tx_nonce
+# No deadline witness or less_than_strict
 ```
 
 ### select_winner.zk
@@ -299,17 +313,21 @@ less_than_strict(current_block, reveal_deadline);
 | `SelectWinnerV1` | 0x04 | Select winning bid |
 | `CancelTenderV1` | 0x05 | Cancel tender |
 | `RejectBidV1` | 0x06 | Reject a bid |
-| `CreateTenderWithCapabilityV1` | 0x07 | Create tender requiring O-Cap proof |
+| `CreateTenderWithCapabilityV1` | 0x07 | Create a tender record carrying optional `required_capability`/`required_dag_id` (no proof path or client builder; manifest declares no proof) |
 | `SubmitBidWithCapabilityV1` | 0x08 | Submit bid with O-Cap proof |
 
 ## Privacy Properties
 
-| What You Reveal | What Stays Hidden |
-|-----------------|-------------------|
-| Tender exists | All bid amounts until reveal |
-| Your bid after reveal | Other bidders' amounts |
-| Winner selected | losers' identities |
-| Competency attested | Specific credential data |
+Bid amounts are not hidden on-chain. The contract stores the bid amount and bidder public-key
+coordinates in the `Bid` record at submission; `reveal_bid_v1` only checks
+`params.revealed_amount == bid.amount` and records the `Revealed` state.
+
+| What Is On-Chain | Visibility |
+|------------------|------------|
+| Tender exists | Tender fields, including `attestation_id`, are stored in the `Tender` record |
+| Bid submission | `amount`, `bidder_pub_x/y` and `claim_id` are stored in the `Bid` record |
+| Bid reveal | The amount was already stored; reveal records `revealed_amount` and state `Revealed` |
+| Winner selected | Selected bid id is stored on the tender |
 
 ## Breaking Changes (v2)
 

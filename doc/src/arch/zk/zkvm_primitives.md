@@ -277,7 +277,7 @@ When `a == b`:
 - The constraint `delta * delta_invert = 1 - out` is bypassed when `delta = 0`
 - **Does not enable false proofs** (out=1 is correct when a==b), but is mathematically inelegant
 
-**Fix**: Add an `is_zero` gadget to properly constrain `delta_invert`. Use `ConstrainEqualBase(a, b)` for assertion-only cases.
+**Fix**: The purity constraint `s_is_eq * out * (delta_invert - one) = 0` (`src/zk/gadget/is_equal.rs:84-89`, commit `0f69cd89`) forces `delta_invert = 1` when `a == b`. Use `ConstrainEqualBase(a, b)` for assertion-only cases.
 
 #### `BaseDiv` Status
 
@@ -437,8 +437,8 @@ companion cases `is_not_equal_pure_when_equal` and `is_not_equal_delta_invert_un
 (`Gadgets.lean:292,227,255`). This is the first fully constrained Boolean operator in the zkVM.
 **Corrected 2026-09-24**: this line said "Lean 4 exhaustive search + purity theorem" while the
 sentence below it pointed at `opcodes.md` "for the proof" — the proofs are the three named above, and
-the exhaustive loop the older wording meant is in `proofs/lean/src/Main.lean`, a file in no `lean_lib`
-that no gate reads and that does not compile.
+the exhaustive loop the older wording meant is in `proofs/lean/src/Main.lean`, an `lean_exe` that
+compiles and is built and run by `scripts/check-lean-suite.sh` (wired at `scripts/run-all-tests.sh:949`).
 
 **What it unlocks**:
 

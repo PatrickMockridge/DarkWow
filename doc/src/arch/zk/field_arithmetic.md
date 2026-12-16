@@ -82,7 +82,7 @@ constrain_equal_base(result, 1);                  # Can't use the result
 3. Encoding that decision as a field element `out` that can be used by other gates
 4. Constraining `out` to be exactly `0` or `1`
 
-Step 3 is where soundness verification is critical. The `LessThanOrEqual` opcode was implemented and formally **verified sound** via Lean 4 exhaustive testing on this fork (see `proofs/lean/src/Main.lean`). Upstream DarkWow has no equivalent opcode — this is a DarkWow addition.
+Step 3 is where soundness verification is critical. The `LessThanOrEqual` opcode was implemented and formally **verified sound** by `Gadgets.less_than_or_equal_sound` (`proofs/lean/src/DarkFi/Gadgets.lean:119`): from `gadget_satisfied` (`out ∈ {0,1}` and `0 ≤ a_offset < 2^253`) it proves the output correct; Lean 4 exhaustive testing in `Main.lean` is not the proof. Upstream DarkWow has no equivalent opcode — this is a DarkWow addition.
 
 The approach requires an explicit `is_zero` gadget — a separate piece of circuit logic that correctly constrains the case where `a == b`. That gadget itself requires careful design, and its soundness is part of what the Lean4 verification covers.
 
@@ -146,7 +146,7 @@ DarkWow's theoretical contract capability is enormous. In practice, the roadmap 
 - **Which gadgets have integration tests** — an opcode working in isolation is not the same as it working inside a real circuit
 - **Which gadgets have a clear upgrade path** — once a buggy arithmetic gadget is deployed, it cannot be fixed without a hard fork
 
-The `LessThanOrEqual` opcode is a **DarkWow addition** — it is an addition beyond what upstream currently provides in the zkVM. Prototyped on an experimental branch, integrated into this fork, and **formally verified sound** via Lean 4 exhaustive testing.
+The `LessThanOrEqual` opcode is a **DarkWow addition** — it is an addition beyond what upstream currently provides in the zkVM. Prototyped on an experimental branch, integrated into this fork, and **formally verified sound** by `Gadgets.less_than_or_equal_sound`.
 
 This is why the opcode primitives documentation is on the roadmap. It is not academic — it determines what contracts can actually exist on DarkWow.
 

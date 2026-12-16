@@ -48,14 +48,15 @@ compares it against the tier price (§12.8.1).
 Wallet                    Mempool                  Miner                    Chain
   │                         │                       │                        │
   ├─ declare fee (plain) ──►│                       │                        │
-  │  fee = gas × tier       ├─ high/medium/low/     │                        │
+  │  fee = gas × CF × tier  │                       │                        │
+  │    × risk               ├─ high/medium/low/     │                        │
   │                         │  reject               │                        │
   │                         │                       │                        │
   │                         │     transactions ────►│                        │
   │                         │     + plain fees      ├─ Build block ──────────►│
   │                         │                       │  + PoWRewardV1          │
   │                         │                       │  + FeeCollectV1         │
-  │                         │                       │  + update BlockCharge   │
+  │                         │                       │  + update RiskFactor    │
   │                         │                       │    (observed vs declared)│
   │                         │                       │                        ├─ Fee_V3
   │                         │                       │                        │  (no inflation)
@@ -63,14 +64,16 @@ Wallet                    Mempool                  Miner                    Chai
   │                         │                       │                        │  (claim + reset)
 ```
 
-1. **Wallet** computes `fee = gas × tier` from the contract's declared cost profile
-   and the user's chosen tier; writes the fee in the clear.
+1. **Wallet** computes `fee = gas × CF × tier × risk` from the contract's declared
+   cost profile, the chain-derived circuit CF, the chosen tier and the risk factor;
+   writes the fee in the clear.
 2. **Mempool** compares the declared fee against the three tier prices and assigns
    a priority (high/medium/low) or rejects — no ZK proof.
-3. **Miner** collects pending transactions + their plaintext fees, builds a block
-   with PoWRewardV1 + FeeCollectV1, and — after execution — compares *observed* gas to
-   each contract's self-declared `BlockCharge`, updating the charge via the risk
-   multiplier (§12.12.3).
+3. **Miner/chain** collects pending transactions + their plaintext fees and builds a
+   block with PoWRewardV1 + FeeCollectV1. On block application every node compares
+   each contract call's declared `circuit_difficulty` against its measured opcode
+   rows, records the deviation in `ContractRiskTracker`, and updates the per-contract
+   `RiskFactor` at window boundaries (§14.7).
 4. **Chain** verifies Fee_V3 mass balance (no inflation) and FeeCollectV1
    (claim + reset) during `accept_block`.
 
@@ -80,8 +83,8 @@ Wallet                    Mempool                  Miner                    Chai
 (`crates/dwow-mempool/src/lib.rs:855-860`). Separately, the wallet computes its own
 trust metric — contract age, prior use of the tx path, attestation, wallet-side WASM
 checks — to inform the user; that metric is advisory and is not the admission
-multiplier. The manifest's self-declared `BlockCharge` feeds the tracker through the
-risk multiplier when the transaction runs.
+multiplier. The manifest's declared `circuit_difficulty` (there is no manifest
+`BlockCharge` field) feeds the tracker's observed-vs-declared comparison.
 
 ### §0.1 Process Engineering Analogy
 
@@ -116,7 +119,7 @@ amounts are visible in the clear; the instruments aggregate and regulate them.
                         ┌──────────────────────────────────────┐
                         │  PID CONTROLLER (FeeWindowState)       │
                         │                                        │
-                        │  Inputs: queue depths × sensitivity    │
+                        │  Inputs: completed-window FeeV3 counts │
                         │  Output: CF adjustment (±10% cap)      │
                         │  Cycle: every 20 blocks (window)       │
                         │  FI-WINDOW-1,2,3                       │
@@ -175,8 +178,12 @@ standard (MEDIUM/LOW) exactly as `compute_fee_v3` splits them. Every node that
 applies the same blocks therefore computes the same counts, and the state is
 persisted per boundary height so a reorg can restore it.
 The adjustment is capped at ±10% per window — process stability requires slow, damped
-response. Two independent control loops run in parallel: one for circuit execution
-congestion (ZK proof complexity) and one for WASM storage congestion (deploy size).
+response. Both a circuit and a WASM congestion factor are derived from the same
+completed-window premium/standard FeeV3 counts using the same alpha and cap logic.
+Fee pricing uses only the circuit CF (`compute_fee_v3` callers pass `circuit_cf`); the
+WASM CF is persisted and header-encoded but does not enter fee computation. Deploy
+storage is a flat `wasm_kB × BASELINE_STORAGE` (`compute_storage_fee`) with no
+deploy-size congestion loop.
 The controller is deterministic: all nodes compute identical outputs from identical
 inputs. No non-reproducible arithmetic (FI-WINDOW-2). No coordination required.
 A node's own mempool is **not** an input: it is not identical across nodes and
@@ -191,15 +198,16 @@ coefficient** (risk factor) accordingly.
 
 Contracts are pipe sections. Each contract declares its expected pressure drop in
 its manifest `[[cost_profiles]]`: "this function should cost circuit_difficulty=X."
-The miner and wallet observe the contract's attested condition — its declared block
-charge, whether its stated functionality is attested, and its slashable endowment —
-alongside the actual execution cost during WASM execution. If a contract
-systematically under-declares (declared 1000, observed 2000) or ships an unattested,
-questionable circuit, the fouling detector escalates its roughness coefficient —
-`compute_fee_v3(gas, cf, tier, risk)` multiplies the declared circuit cost by the
-elevated risk factor, and the contract's users pay higher fees. If the contract fixes its
-declarations, obtains attestation, and sustains accuracy, the detector de-escalates
-the coefficient back toward baseline.
+On block application every node compares each contract call's declared
+`circuit_difficulty` against the measured opcode rows of that call's own zk
+circuit, records the deviation in `ContractRiskTracker`, and updates the contract's
+`RiskFactor` at window boundaries (§14.7). The tracker does not read a manifest
+`BlockCharge`, attestation status, or endowment. If a contract systematically
+under-declares (declared 1000, observed 2000), the fouling detector escalates its
+roughness coefficient — `compute_fee_v3(gas, cf, tier, risk)` multiplies the
+declared circuit cost by the elevated risk factor, and the contract's users pay
+higher fees. If the contract fixes its declaration and sustains accuracy, the
+detector de-escalates the coefficient back toward baseline.
 
 Critically: **each pipe section has its own roughness coefficient, earned through
 its own behavior.** There is no global lookup table mapping "pipe material grade"
@@ -257,7 +265,7 @@ higher nameplate rating than a 1 kB transfer — and pays proportionally.
 
 | Channel | What It Carries | Who Can Read It | Analogy |
 |---------|----------------|-----------------|---------|
-| Public: `fee_window_flags` | Congestion direction (hold/+10%/-10%) | Everyone | Valve position indicator on the control room panel |
+| Public: `fee_window_flags` | Congestion direction only (hold/increase/decrease; ±5% deadband, no magnitude) | Everyone | Valve position indicator on the control room panel |
 | Public: `fee` in `FeeParamsV3` | Exact fee amount (plaintext) | Everyone | Visible flow reading on the instrument panel |
 
 FI-PLAIN-1,2 govern the fee channel: the fee is mandatory plaintext and
@@ -578,7 +586,7 @@ sum.
 
 | # | Effect |
 |---|--------|
-| R1 | `commitment_set[fc.output.commitment] = []` |
+| R1 | `commitment_set[fc.output.commitment] = [1]` (non-empty marker) |
 | R2 | `commitment_merkle_tree` appended with `fc.output.commitment`, new root in `commitment_roots_db` (closes tree) |
 | R3 | `fees_db[height] = 0` (prevents double-claim) |
 
@@ -638,9 +646,11 @@ Fee_V3 mass-balance proof's Pedersen coordinates.
 
 ### 5.3 Formal Preconditions
 
-Let `params = FeeParamsV3 { input, output, fee, tier, fee_value_commit, fee_v3_tx_binding, tx_nonce }` —
-where `fee_value_commit` and `fee_v3_tx_binding` are retained ONLY as
-proof-verification material for the host's Fee_V3 mass-balance proof.
+Let `params = FeeParamsV3 { input, output, fee, tier, fee_value_commit, tx_nonce }` —
+where `fee_value_commit` is retained ONLY as proof-verification material for the host's
+Fee_V3 mass-balance proof. `fee_v3_tx_binding` is not a `FeeParamsV3` field (removed,
+`OBL-C198`); the metadata handler derives `tx_binding` in `get_metadata` as
+`poseidon_hash([DRK_POSEIDON_DOMAIN_TX_BINDING, get_tx_commitment, tx_nonce])`.
 
 | # | Predicate | Failure | Error Code |
 |---|-----------|---------|------------|
@@ -660,7 +670,7 @@ After successful exec+apply:
 | # | Effect |
 |---|--------|
 | Q1 | `nullifiers_db[input.nullifier] = [1]` (input commitment marked spent) |
-| Q2 | `commitment_set[output.commitment] = []` (output commitment registered) |
+| Q2 | `commitment_set[output.commitment] = [1]` (output commitment registered; non-empty marker) |
 | Q3 | `commitment_merkle_tree` appended with `output.commitment`, new root inserted into `commitment_roots_db` |
 | Q4 | `fees_db[height] += fee` (plain u64 accumulation — no Pedersen accumulator) |
 
@@ -1092,9 +1102,9 @@ Four barbs partition the fee window's trajectory space:
 | Barb | Action | Precondition | Postcondition |
 |------|--------|-------------|---------------|
 | `↓fee-window-open` | Window boundary at `height ≡ 0 (mod N)` | `height > 0` | `CF` recomputed |
-| `↓fee-window-advertise` | Miner sets `fee_window_flags` in BlockHeader | Block is final in window w | Next window's tier prices encoded in header |
+| `↓fee-window-advertise` | Miner sets `fee_window_flags` in BlockHeader | Block is final in window w | Next window's CF direction encoded in header (no magnitude) |
 | `↓fee-window-enforce` | Mempool applies tier prices to new arrivals | Window w is active | Tx admitted/rejected per tier, FCFS within tier |
-| `↓fee-window-discover` | Wallet reads `fee_window_flags` from latest header | Price bytes present | Wallet derives fee against the active tier price |
+| `↓fee-window-discover` | Wallet derives CFs from its synced chain window data; header `fee_window_flags` are a direction hint only | Chain data available | Wallet derives fee against the active tier price |
 
 These barbs are additive to the existing fee barbs (§9). The `↓fee-window-open`
 barb fires exactly once per window boundary and is the trigger for all
@@ -1107,7 +1117,8 @@ Nominal types govern fee window state, following type-system.md §8.5:
 ```
 FeeWindowId(u64)         — window index, computed as floor((height - 1) / N)
 WindowSignalling(u8)     — bitfield encoding fee window state in block header
-CongestionFactor(u32)    — fixed-point congestion factor, 1.0 = SCALE = 1_000_000
+CongestionFactor { premium: CfValue, standard: CfValue }
+                         — compound congestion factor (1.0 = SCALE = 1_000_000)
 ```
 
 Additional domain types for fee arithmetic per type-system.md §2.3.1:
@@ -1124,11 +1135,17 @@ fee meets `price_high`, medium if it meets `price_medium`, low if it meets
 `price_low`. The fee is plaintext, so no static circuit classification or proof
 is needed — the declared fee and tier determine admission.
 
-All follow the `#[repr(transparent)]` pattern. `FeeWindowId` implements `succ()`,
-`pred()`, `from_height(height, N)`. `CongestionFactor` implements fixed-point
-arithmetic with `SCALE = 1_000_000`, providing `apply(FeeAmount) -> FeeAmount`
-to compute the congestion-adjusted base gas. External code SHALL use the accessor
-methods rather than extracting the raw `u32`.
+The single-field newtypes (`FeeWindowId`, `WindowSignalling`, `CfValue`,
+`FeeWindowFlags`) are `#[repr(transparent)]`; `CongestionFactor` holds two
+`CfValue` fields (`premium`, `standard`), is not a `u32` newtype, and is not
+`#[repr(transparent)]`. `FeeWindowId` implements `new()`, `get()`,
+`from_height(BlockHeight)`, and `is_window_boundary(BlockHeight)` (it has no
+`succ()`/`pred()`). `CongestionFactor` implements `new()`, `premium()`,
+`standard()`, `SCALE = 1_000_000`, `zero()`, and `IDENTITY`; there is no `apply`
+method. Fee scaling is the free function `compute_fee_v3(gas, cf, tier, risk)`
+(`src/linear/src/fee_window.rs:322-336`), which uses `cf.premium()` for the high
+tier and `cf.standard()` for medium/low. External code SHALL use the accessor
+methods rather than extracting raw values.
 
 ### 12.4 Fee Computation
 
@@ -1236,7 +1253,9 @@ where:
     α_standard   = medium/low congestion sensitivity coefficient
     log₂(.)      = integer binary logarithm, ilog2(.)  (floored; never f64::log2)
     α_premium > α_standard > 0       (high priority always more sensitive)
-    CF_premium > CF_standard         (structural invariant, always)
+    CF_premium >= CF_standard        (strictly greater when either completed-window
+                                      count or pending value > 0; equality at zero
+                                      congestion is expected, FI-WINDOW-3)
 ```
 
 **The local mempool is not an input.** `window_counts()` counts the applied FeeV3
@@ -1275,47 +1294,28 @@ median consensus is required, and a syncing node needs no mempool observation. T
 `fee_window_flags` in the block header carry the direction (FI-FLAG-1); the exact CFs
 are chain-derived and snapshotted per boundary.
 
-#### 12.4.5 Block Charge — Declarative Capacity Promise
+#### 12.4.5 Block Charge — Nameplate
 
-A transaction's **charge** is a **declarative promise** by the contract
-deployer, stated in the manifest `[[cost_profiles]]`, of the block capacity
-the transaction will consume. It is expressed as the nominal type
-`BlockCharge(u64)` per type-system.md §2.3.1.
+In the current implementation, `BlockCharge` is computed from the transaction's
+call count, not declared in the manifest. `ManifestCostProfile`
+(`src/sdk/src/manifest.rs:209-225`) declares `function`, `circuit_difficulty`,
+`k_value`, `wasm_kb`, and `tolerance`; it has no charge field.
+`FeeSignallingExtractor::declare_charge` (`bin/dwowd/src/lib.rs:127-143`) returns
+`BlockCharge = tx.contract_calls.len() × GAS_LIMIT` — one per-call nameplate.
+`Mempool::select_for_block` sums these declared charges against
+`MinerConfig.max_charge` (`crates/dwow-mempool/src/lib.rs:616-687`), and block
+assembly additionally trims selected transactions until
+`block_fits_frame_bound` (serialized JSON size ≤ `MAX_FRAME_PAYLOAD`) passes.
+The risk tracker compares each contract's declared `circuit_difficulty` against
+measured opcode rows and updates its `RiskFactor`
+(`src/linear/src/contract_risk.rs:109-130,200-273`); it does not read a manifest
+`BlockCharge`.
 
-Unlike gas in thermodynamic systems (which measures actual work performed —
-a WYSIWYG quantity), charge is **potential energy**: a pre-execution
-commitment that the miner uses for block packing headroom. The distinction:
-
-- **Gas is retrospective**: you learn the actual work after execution.
-- **Charge is prospective**: the deployer declares it before execution, and
-  the miner prices it through the risk model (§12.12.6).
-
-A deployer who under-declares charge saves nothing — the miner observes the
-deviation between declared and actual resource consumption, raises the
-contract's risk factor, and the contract pays more over time. A deployer
-who declares accurately converges toward `risk_factor = 1.0×` (genesis or
-attested_endowed). The economic gradient pushes toward honest declaration
-without requiring runtime gas metering.
-
-The trait method `declare_charge(&tx) -> BlockCharge` provides the
-per-transaction declared charge. In `select_for_block`, the miner
-accumulates declared charges via `BlockCharge::saturating_add` to ensure
-the block stays within its capacity budget. Charge does NOT limit execution,
-does NOT determine fees directly, and does NOT appear in consensus
-validation. A transaction whose declared charge is exceeded at runtime
-still executes fully — the miner absorbs the cost and records the deviation.
-
-Constants defined by this specification:
-
-| Constant | Value | Description |
-|----------|-------|-------------|
-| Per-call charge | `BlockCharge::new(GAS_LIMIT)` | Derived by the miner; there is no `CHARGE_PER_CALL` constant (`bin/dwowd/src/lib.rs:132-145`) |
-
-The per-call charge is derived rather than named so that a block at `BLOCK_GAS_LIMIT` can
-accommodate approximately 250 average contract calls, matching the
-`MinerConfig.max_txs = 250` default. It is the deployer's responsibility
-to declare a higher charge in `[[cost_profiles]]` for circuits that
-exceed the average ZK complexity.
+The declarative-manifest-charge model (a deployer-declared capacity promise in
+`[[cost_profiles]]`) was specified but is not implemented: no `[[cost_profiles]]`
+field carries a deployer-declared capacity promise, and a deployer cannot declare a
+higher charge there. `BlockCharge` still does not limit execution, does not
+determine fees directly, and does not appear in consensus validation.
 
 ### 12.5 Tier Price Computation
 
@@ -1358,23 +1358,28 @@ Bit layout — two independent WindowSignalling bytes:
     Byte 1 (bits 8:15):  WASM_CF direction (identical layout)
 ```
 
-The 4-bit `congestion_multiplier` encodes the direction and magnitude of
-the CF change from the current window to the next:
+The 4-bit `congestion_multiplier` encodes direction only, using a ±5% deadband on
+the premium CF ratio against the previous window's premium CF
+(`FeeWindowState::encode_flags_for`, `src/linear/src/fee_window.rs:675-703`):
 
 ```
-0b0000 = hold      (CF unchanged, within [low_water, high_water])
-0b0001 = +10%      (CF increased by 10%)
-0b0010 = -10%      (CF decreased by 10%)
+0b0000 = hold      (|ratio - 1| <= 0.05, or previous CF 0 or SCALE)
+0b0001 = increase  (ratio > 1.05)
+0b0010 = decrease  (ratio < 0.95)
 0b0011..0b1111 = reserved for future granularity
 ```
+
+No magnitude is encoded: a small change within the cap can carry the same
+`0b0001`/`0b0010` direction code as a ±10% change. `high_water` and `low_water`
+are defined in `FeeWindowConfig` but never consulted.
 
 The flags are a typed newtype, `FeeWindowFlags(u16)` (`fee_window.rs:138`), not a bare
 header field: `pack(circuit_byte, wasm_byte) -> u16` builds them, and `circuit_byte()`,
 `wasm_byte()` and `derive_cfs()` read them. The newtype owns the bit shifts; do not
 hand-roll them in prose.
 
-A wallet reading the flags can compute the next window's thresholds
-without replaying the full adjustment logic for both CF dimensions.
+Header flags carry direction only, not the canonical CF signal; exact CFs are
+chain-derived (§12.4.4, FI-FLAG-1).
 
 ### 12.7 Formal Invariants
 
@@ -1395,10 +1400,12 @@ first-come-first-served (FIFO). High queue drains before medium, medium
 before low. No transaction can jump the queue by paying a higher fee after
 admission. No ex post facto eviction.
 
-**I4 — Congestion Factor Ordering.** `CF_premium > CF_standard` at all
-times. Premium-tier circuits (rate ≥ 5) always pay a strictly higher
-congestion multiplier than standard circuits (rate 1–3). This prevents
-premium transactions from being cheaper under any congestion regime.
+**I4 — Congestion Factor Ordering.** `CF_premium >= CF_standard` at all
+times, and strictly greater when the completed window has any premium or standard
+demand (`premium_count > 0 || standard_count > 0`); equality at zero congestion is
+expected (FI-WINDOW-3). The high tier (4× multiplier) uses `CF_premium`; medium
+(2×) and low (1×) use `CF_standard` (`compute_fee_v3`). This prevents high-priority
+transactions from being cheaper under any congestion regime.
 
 **I5 — Opcode Difficulty Monotonicity.** A transaction with a higher
 total opcode difficulty SHALL never pay a lower total fee than a
@@ -1448,19 +1455,24 @@ admit(tx, window):
     reject — fee below price_low
 ```
 
-**Re-derivation is a floor, not an equality test.** *Restated 2026-10-11
-(`OBL-C218`).* This pseudocode used to carry the parenthesis "no ZK proof, no gas
-re-derivation — `Mempool::add` routes purely on fee vs tier price", which
-contradicted `FI-PLAIN-2` — "a fee that does not match the re-derived value for its
-declared tier SHALL be rejected" — outright. The re-derivation refuses a
-transaction that does not **cover** the value; `FI-PLAIN-2` says *match*. Covering
-is the weaker test and the right one here: a refusal at admission is a relay
-verdict and not a validity verdict (R10), and a block carrying the transaction is
-still valid. Equality would additionally make admission depend on the wallet's
-arithmetic reproducing the node's to the last unit of a fixed-point division.
-Where the derivation is unavailable — a node not yet given the fee circuit's row
-count, or a call whose contract declares no cost profile — the tier-price floor
-stands alone, which is what the gate did before.
+**Current behaviour: re-derivation is a floor, not an equality test.**
+`Mempool::add` rejects a transaction when `plain_fee < required`
+(`crates/dwow-mempool/src/lib.rs:554-564`); a fee above the re-derived minimum is
+admitted. This does not satisfy `FI-PLAIN-2`'s literal requirement that a fee that
+does not match the re-derived value be rejected. The equality requirement stands
+unless amended through the specification's restatement process; the contradiction
+between `FI-PLAIN-2` and this admission rule is open. Where the derivation is
+unavailable — a node not yet given the fee circuit's row count, or a call whose
+contract declares no cost profile — the tier-price floor stands alone.
+
+**Current implementation gap in the re-derivation.** The pseudo-code
+above requires gas across every contract call. `rederived_minimum_fee`
+(`crates/dwow-mempool/src/lib.rs:827-860`) sums the fee circuit's rows plus the
+declared `circuit_difficulty` of only the first non-FeeV3 ("main") call
+(`.find(|c| c.as_mass_balance_fee_v3().is_none())`); additional contract calls are
+ignored. The function's own comments record per-call summation as the intended end
+state, but no live register row records the difference. The requirement stands;
+the implementation sums only the main call.
 
 #### 12.8.2 Window Transition (at boundary block)
 
@@ -1496,45 +1508,34 @@ select_for_block(limit):
 
 #### 12.8.4 Window Transition Timing
 
-```
-FEE_WINDOW_TRANSITION_DELAY = 30 seconds  (after boundary block timestamp)
-
-After the final block of window N at height H:
-  T_0 = block_timestamp(H)                          // block timestamp
-  T_activate = T_0 + FEE_WINDOW_TRANSITION_DELAY    // 30-second grace period
-
-  During [T_0, T_activate):  GRACE PERIOD
-    - Mempool continues admitting under window N tier prices
-    - Wallets re-derive fees against window N+1 tier prices
-    - Miners derive CF from the completed window's applied FeeV3 counts (deterministic, I1, I8)
-    - New transactions may submit with window-N or window-N+1 tier prices
-
-  At T_activate:  PRICE ACTIVATION
-    - Mempool switches to window N+1 tier prices for NEW arrivals
-    - Previously admitted transactions preserved (I3, FCFS)
-    - New arrivals with window-N tier prices: REJECTED (stale tier price)
-    - Window-N+1 tier prices: accepted against new prices
-
-  After T_activate:  WINDOW N+1 ACTIVE
-    - Full enforcement of N+1 tier prices
-    - Window-N tier prices permanently stale for new arrivals
-```
-
-The 30-second window aligns with the block time (120s), miner block assembly
-time (< 5s), and sync poll interval (30s, observer.md). It gives wallets
-adequate time to re-query headers and re-derive fees after a CF change.
+**Not implemented.** No 30-second grace period, `FEE_WINDOW_TRANSITION_DELAY`
+constant, or timestamp comparison exists in the tree (§12.4.4's constant table
+records the same). At the boundary height, `miner_task` computes the next tier
+prices and calls `update_tier_prices` / `update_fee_circuit_rows` immediately
+(`bin/dwowd/src/lib.rs:1588-1621`), and `connect_block` derives and commits the new
+congestion factors at the boundary height
+(`src/linear/src/chain_state.rs:1540-1556`). New tier prices apply to new arrivals
+at the boundary; previously admitted transactions remain preserved (I3). The
+30-second grace-period model that this section previously described was design
+intent, not current behaviour.
 
 ### 12.9 Wallet Integration
 
-The wallet discovers the current congestion factors by reading the latest block
-header before computing the fee.
+The wallet derives the current congestion factors from its own synced chain's
+completed windows (`Dww::fee_window_cfs`, `bin/dww/src/lib.rs:276-326`), walking
+`completed_window_heights` / `window_counts` / `next_snapshot` forward from its
+cached snapshot, matching FI-WINDOW-7. Header `fee_window_flags` are direction-only
+and are not the source. The wallet passes the circuit CF into `prepare_fee_call`
+(`bin/dww/src/fee_builder.rs:125-148`), which calls `compute_fee_v3`; callers pass
+`self.fee_window_cfs().0` (`bin/dww/src/lib.rs:1538,1792,1961,2027,2131`). Risk is
+currently `RiskFactor::BASELINE` (1.0×): `Dww::contract_risk_factor` returns baseline
+because the wallet has no chain-risk retrieval path yet (FI-RISK-1).
 
 ```
-construct_fee(opcodes, wasm_bytes, latest_block, tier):
+construct_fee(opcodes, wasm_bytes, chain, tier):
     gas = Σ rows(opcode)                                (§12.4.2)
-    (circuit_cf, wasm_cf) = latest_block.header
-        .fee_window_flags.derive_cfs()                  (§12.6)
-    risk = ContractRiskTracker factor for the contract  (§12.12.6)
+    (circuit_cf, wasm_cf) = fee_window_cfs()            (§12.4.4 / FI-WINDOW-7)
+    risk = RiskFactor::BASELINE (1.0×)                  (wallet path; §14.7 FI-RISK-1)
 
     // Identical formula to the mempool's compute_fee_v3() (§12.4.1)
     fee = compute_fee_v3(gas, circuit_cf, tier, risk)
@@ -1544,8 +1545,8 @@ construct_fee(opcodes, wasm_bytes, latest_block, tier):
 ```
 
 If the window boundary passes before the transaction is mined, the wallet SHALL
-re-query the latest header and re-derive the fee with the new congestion factors.
-The wallet SHALL NOT submit a transaction priced with a stale window.
+re-derive the fee from its synced chain's new window data. The wallet SHALL NOT
+submit a transaction priced with a stale window.
 
 ### 12.10 Miner Integration
 
@@ -1573,10 +1574,12 @@ prepare_block(height, mempool, chain_state):
     return assemble_block(header, mempool.select_for_block())
 ```
 
-The CF is computed locally and deterministically. All nodes with the same
-mempool state arrive at the same CF — no P2P gossip or median consensus is
-needed. The `fee_window_flags` in the block header provide the canonical
-signal for all downstream consumers (wallets, sync clients).
+The CF is computed deterministically from the completed window's applied FeeV3
+tiers in canonical chain blocks (`completed_window_heights` / `window_counts` /
+`derive_window`); all nodes that have applied the same chain state arrive at the
+same CF. The local mempool is not an input: nodes with the same chain state and
+different mempools compute the same CF. Header `fee_window_flags` carry direction
+only, not the canonical CF signal; exact CFs are chain-derived.
 
 ### 12.11 Circuit k-Value and Row Count
 
@@ -1866,7 +1869,7 @@ height so a reorg restores the predecessor's snapshot. The earlier "all nodes
 observe the same mempool" premise was false: a mempool is per-node and its
 depth differs with relay timing. The `fee_window_flags` in the block header are
 the public **direction signalling** channel for wallets and other observers
-(hold/+10%/-10% per CF). They are advisory for block validity and excluded from
+(hold/increase/decrease per CF, ±5% deadband, no magnitude). They are advisory for block validity and excluded from
 the block hash (FI-FLAG-2/3), so they are not the source of the factors: a node
 that needs an exact CF reads the chain, and a wallet that needs an exact fee
 derives it from its own copy of the chain's window data. A node that
@@ -1893,7 +1896,9 @@ When computing a fee, verifying a threshold, or admitting a transaction,
 nodes SHALL derive fee parameters from the current chain state. Acceptable
 sources are:
 
-1. Block header `fee_window_flags` → `derive_cfs()` → `compute_fee_v3()`
+1. Chain-derived window data (`completed_window_heights` / `window_counts` /
+   `derive_window`, or wallet `fee_window_cfs`) → `compute_fee_v3()`; header
+   `fee_window_flags` are direction-only and not the source
 2. Contract manifest `[[cost_profiles]]` → `resolve_cost_profile()` →
    `compute_fee_v3()`
 3. Chain state sled trees (fee accumulator, contract risk state)
@@ -1903,12 +1908,18 @@ A node that substitutes a local constant for a chain value SHALL be
 considered out of sync. Specifically:
 
 - `prepare_block()` SHALL compute `total_fees` by summing the plaintext
-  `FeeParamsV3` fees via `extract_fee()`, NOT from a compile-time estimate.
-- `Mempool::add()` SHALL compute admission thresholds from the current CF
-  values stored in the mempool (updated at each window boundary by the miner),
-  NOT from a local default.
-- The wallet SHALL compute fees using `fee_window_flags` from the latest
-  synced block header, NOT from `FeeWindowFlags::default()`.
+  `FeeParamsV3` fees, NOT from a compile-time estimate; current code does so
+  through `sum_block_fee_v3()` (direct `FeeParamsV3::decode`), not `extract_fee()`.
+- `Mempool::add()` SHALL compute admission thresholds from current chain-derived CF
+  values, NOT from a local default. Current code compares the plaintext fee against
+  tier prices stored in the mempool and against `rederived_minimum_fee()`, which
+  reads `CChainState.fee_window.circuit_cf()` and the `ContractRiskTracker`; the
+  mempool stores tier prices and `fee_circuit_rows`, not CF values.
+  `update_tier_prices()`/`update_fee_circuit_rows()` are called from `miner_task`
+  at window boundaries only.
+- The wallet SHALL compute fees from current chain-derived CFs, NOT from
+  `FeeWindowFlags::default()`; current code derives them from its synced chain's
+  window data (`Dww::fee_window_cfs`), not header flags.
 
 ### 13.4 SPEC-3: No Silent Fallbacks on Consensus-Critical Computation
 
@@ -1961,16 +1972,17 @@ chain-synced value per SPEC-2.
 
 ### 13.7 SPEC-6: Accurate Congestion Measurement Under Load
 
-`premium_queue_len()` (the high queue) and `standard_queue_len()` (the medium
-+ low queues, per §12.4.4) drive the PID controller that sets network-wide fee
-thresholds at each window boundary (§12.4). These accessors SHALL return
-accurate queue depths.
+The fee-window controller derives congestion factors from the completed window's
+applied FeeV3 tier counts in canonical blocks (`window_counts` / `derive_window`),
+not from mempool queue depths. `premium_queue_len()` and `standard_queue_len()`
+exist as backward-compatible accessors but are not inputs to fee-window derivation
+(test callers only).
 
-The `try_lock().unwrap_or(0)` pattern is prohibited for congestion
-measurement. Under mempool load — the exact moment accurate measurement is
-most critical — lock contention causes `try_lock()` to fail, returning 0.
-The PID controller sees zero pending transactions and leaves thresholds
-unchanged, disabling the fee market precisely when it is needed.
+The `try_lock().unwrap_or(0)` pattern is prohibited for congestion measurement.
+Under mempool load — the exact moment accurate measurement is most critical — lock
+contention causes `try_lock()` to fail, returning 0; a consumer measuring
+congestion through these accessors would see zero pending transactions and leave
+thresholds unchanged, disabling the fee market precisely when it is needed.
 
 Acceptable alternatives:
 - Blocking `lock()` — the miner's window boundary check is infrequent
@@ -2099,8 +2111,10 @@ flags gets the direction, not the value. Scope: BlockHeader → observers.
 Level: L1.5.
 
 **FI-FLAG-2: Flags excluded from block hash.** `fee_window_flags` SHALL NOT
-participate in the block hash computation. This prevents circular dependency:
-flags depend on mempool state at mining time, block hash depends on header fields.
+participate in the block hash computation. The flags are derived from the completed
+window's applied FeeV3 counts in chain blocks (FI-WINDOW-7), not from mempool state;
+they are set on the boundary block from those chain-derived CFs and excluded from the
+mining blob (`to_mining_blob`) by the header layout.
 Scope: BlockHeader + mining. Level: L1.
 
 **FI-FLAG-3: Flags advisory.** `accept_block` SHALL NOT reject a block for invalid
@@ -2118,6 +2132,14 @@ call data — no encryption, no Pedersen commitment. Scope: wallet → mempool. 
 one of the three priority multipliers (§12.5). The wallet and miner SHALL
 independently derive the same fee. A fee that does not match the re-derived value
 for its declared tier SHALL be rejected. Scope: wallet + miner. Level: L1.
+
+**Current implementation gap.** Mempool admission implements a floor, not equality:
+`Mempool::add` rejects only when `plain_fee < required`
+(`crates/dwow-mempool/src/lib.rs:554-564`); a fee above the re-derived minimum is
+admitted. §12.8.1 describes this floor and is weaker than this clause's literal
+wording. The equality requirement above stands unless amended through the
+specification's restatement process; the contradiction between this clause and
+§12.8.1 is open.
 
 ### 14.5 Mempool Admission
 
@@ -2149,10 +2171,10 @@ Scope: native_token contract + chain_state. Level: L2.
 ### 14.7 Risk → Dynamic Tracker Multiplier on the Fee
 
 Risk is a dynamic fee multiplier (1.0× → 2.0×) sourced from
-`ContractRiskTracker` — the observed-vs-declared `BlockCharge` ratio stored per
-`contract_id` in the `contract_risk` sled tree and updated at fee-window
-boundaries. The wallet additionally computes a trust metric for observability
-(not consensus-gating).
+`ContractRiskTracker` — the observed-vs-declared `circuit_difficulty` deviation
+stored per `contract_id` in the `contract_risk` sled tree and updated at
+fee-window boundaries. The wallet additionally computes a trust metric for
+observability (not consensus-gating).
 
 **FI-RISK-1: Risk multiplier on the fee.** `compute_fee_v3()` SHALL multiply by the
 `ContractRiskTracker` factor (1.0× → 2.0×) for the contract being called, wherever
@@ -2218,6 +2240,11 @@ when pricing deviations", which described the value's only reader at the time �
 SHALL declare expected circuit difficulty, k-value, WASM size, and the self-declared
 `BlockCharge`. The manifest SHALL NOT declare a fee risk multiplier. Scope:
 manifest.rs. Level: CI grep gate.
+
+**Current implementation gap.** `ManifestCostProfile`
+(`src/sdk/src/manifest.rs:209-225`) has fields `function`, `circuit_difficulty`,
+`k_value`, `wasm_kb`, and `tolerance` and no `BlockCharge` field; the self-declared
+`BlockCharge` part of this clause is an unmet requirement (§12.4.5).
 
 ### 14.8 WASM Deployment
 

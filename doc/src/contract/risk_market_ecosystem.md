@@ -122,13 +122,16 @@ struct InsuranceMarket {
 | 0x05 | ResolveClaim | Oracle resolves claim validity |
 | 0x06 | UpdatePremium | Premium adjusts based on loss ratio |
 
-**This table is a proposal, not the ABI**, and it is off by one against the shipped one. The deployed
-`insurance_market` starts at `InitializeV1 (0x00)`, so `RegisterRiskTypeV1` is `0x01`, `CreateMarketV1`
-`0x02`, `UnderwriteV1` `0x03`, `PurchaseCoverageV1` `0x04`, `FileClaimV1` `0x05`, `ResolveClaimV1`
-`0x06` — every selector here is one lower than the contract's, and `InitializeV1` is missing
-entirely. The contract also has seven more endpoints this table does not list. Use
-[insurance_market.md](insurance_market.md) for the ABI; this document is the design that preceded it
-(`F-549`).
+**This table is a proposal, not the ABI**, and its selectors are off against the shipped one.
+The deployed `insurance_market` has 15 functions, not 16. `InitializeV1 (0x00)` is missing from
+the table; the seven listed functions map to deployed selectors `RegisterRiskTypeV1 0x01`,
+`CreateMarketV1 0x02`, `UnderwriteV1 0x03`, `PurchaseCoverageV1 0x04`, `FileClaimV1 0x05`,
+`ResolveClaimV1 0x06` and `UpdatePremiumV1 0x08`. Seven further endpoints are not listed:
+`WithdrawPremiumV1 0x07`, `UnderwriteWithCapabilityV1 0x09`,
+`PurchaseCoverageWithCapabilityV1 0x0a`, `PurchaseCoverageWithDAGV1 0x0b`,
+`DeactivateUnderwriterV1 0x0d`, `CloseMarketV1 0x0e` and `RetireRiskTypeV1 0x0f`
+(`0x0c` is unassigned). Use [insurance_market.md](insurance_market.md) for the ABI; this document
+is the design that preceded it (`F-549`).
 
 ### 2. UnderwriterBond Contract (NEW)
 
@@ -280,7 +283,7 @@ contract, and the two were presented identically.
 
 | Contract | State | Priority | Purpose |
 |----------|----------|---------|---------|
-| insurance_market | **shipped** | P0 | Core insurance marketplace — `src/contract/insurance_market`, 16 endpoints (see [insurance_market.md](insurance_market.md)) |
+| insurance_market | **shipped** | P0 | Core insurance marketplace — `src/contract/insurance_market`, 15 endpoints (see [insurance_market.md](insurance_market.md)) |
 | underwriter_bond | absent | P0 | Bonding and slashing mechanism — folded into `insurance_market`'s `UnderwriteV1`/`DeactivateUnderwriterV1` rather than a separate contract |
 | escrow_endowment | absent | P1 | LP capital pool |
 | reinsurance_market | absent | P2 | Secondary market for tail risk |

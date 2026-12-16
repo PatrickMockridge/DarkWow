@@ -13,7 +13,7 @@ document focuses on challenges specific to the fee system.
 The fee signalling system is the **universal coordination mechanism** across
 the DarkWow stack. It has no isolated components:
 
-- The **wallet** computes fees from `fee_window_flags` in the block header
+- The **wallet** derives fees from its synced chain's completed-window congestion factors (`Dww::fee_window_cfs`); header `fee_window_flags` are a direction hint, not the source
 - The **mempool** admits transactions by plain comparison against tier prices
 - The **miner** derives tier prices at window boundaries from the completed window's
   applied FeeV3 counts (chain data, not its mempool), and builds FeeCollectV1 from the
@@ -56,7 +56,8 @@ The dual-channel design (public `fee_window_flags` + private
 (fee-spec.md §14.4):
 
 **Public channel — `fee_window_flags` (block header).** Encodes congestion
-direction (hold/+10%/-10%) for both circuit execution CF and WASM storage CF.
+direction only (hold/increase/decrease, using a ±5% deadband on the premium CF
+ratio; no magnitude) for both circuit execution CF and WASM storage CF.
 All nodes can read these. They are advisory signalling, not consensus-validated
 (G5: `accept_block` does not reject invalid flags). They are excluded from the
 block hash to prevent circular dependency (flags depend on the completed window's chain
@@ -76,9 +77,14 @@ plain sum of the block's FeeV3 fees; FeeCollectV1 checks
 ## 4. Risk Transfer — Miners Underwrite Execution Risk
 
 The `RiskFactor` system transfers contract execution risk from users to miners.
-A contract with "self_declared" status (no attestation, no endowment) pays a
-1.5× risk multiplier on its circuit component. A genesis contract pays 1.0×.
-Miners are compensated for underwriting execution risk through higher fees.
+Current risk assignment is dynamic, not status-based: every contract starts at the
+`ContractRiskTracker` baseline of 1.0× (`src/linear/src/contract_risk.rs:50-61`),
+and the tracker adjusts the factor from observed-vs-declared `circuit_difficulty`
+deviations per window (`contract_risk.rs:200-273`); there is no status lookup. The
+static status table (genesis 1.0×, attested, self_declared 1.5×, unknown 2.0×) is
+design intent only, and `attestation_risk_factor`
+(`src/linear/src/fee_window.rs:347-355`) has no production caller. Miners are
+compensated for underwriting execution risk through higher fees.
 
 This requires:
 - **Per-contract CostProfile resolution.** The miner must look up each
@@ -89,7 +95,7 @@ This requires:
   under-declare circuit difficulty face escalating risk factors (1.25× → 1.5× →
   2.0× capped).
 - **Dynamic escalation.** Risk factors update at window boundaries based on
-  the tracker's `evaluate_window()` output.
+  the tracker's `evaluate_all_windows()` output.
 
 **Current state (2026-11-01):** `ContractRiskTracker` exists in Rust
 (`src/linear/src/contract_risk.rs`); `chain_state.rs:1476-1520` records deviations on
@@ -119,6 +125,15 @@ with distinct variants:
 
 The caller logs: `warn!("FeeV3 fee extraction failed for tx {}: {:?}", tx_hash, err)`
 
+**Current implementation (requirement not met).** `FeeSignallingExtractor::extract_fee`
+returns a plain `FeeAmount` infallibly (`crates/dwow-mempool/src/lib.rs:54-65`), and
+`NativeTokenFeeSignallingExtractor::extract_fee` returns `FeeAmount::ZERO` on decode
+failure or when no FeeV3 call is present (`bin/dwowd/src/lib.rs:99-112`). No
+`FeeExtractError` or `MissingFeeBytes`/`MalformedParams`/`WrongSelector` variants
+exist in the tree. The diagnostic requirement stands: call sites SHALL warn whenever
+extraction yields `FeeAmount::ZERO` for a transaction that declares a fee call; the
+fallible `Result` pattern above remains an unmet requirement.
+
 **Other diagnostic requirements (fee-spec.md SPEC-3):**
 - `FeeParamsV3::decode` failure → `warn!` with transaction hash
 - Congestion measurement returning 0 due to lock contention → `warn!`
@@ -132,10 +147,10 @@ The fee system requires testing at every level of the taxonomy
 
 | Level | What It Tests | Fee-Specific Concerns |
 |-------|--------------|----------------------|
-| **Python Model** | Executable specification — 69 tests in `fee_window_model.py` | Full lifecycle scenarios, feedback loop, edge cases |
+| **Python Model** | Executable specification — 70 tests in `fee_window_model.py` | Full lifecycle scenarios, feedback loop, edge cases |
 | **L1 (Unit)** | Pure functions: `compute_fee_v3()`, `CongestionFactor`, `WindowSignalling` | Deterministic: the log is the integer `ilog2`; the α coefficients are `f64` but determinism survives by what they touch (FI-WINDOW-2) |
 | **L1.5 (Bridge)** | Production path: real ZK proofs + AEAD + accept_block + wallet scan | Full fee lifecycle: wallet→mempool→miner→FeeCollectV1 |
-| **L2 (Heavyweight)** | Multi-block chain: window boundaries, cross-window CF propagation, multi-contract fee differential | 20+ blocks to trigger window boundary, real ZK coinbases |
+| **L2 (Heavyweight)** | Multi-block chain: window boundaries, cross-window CF propagation, multi-contract fee differential | 20+ blocks to trigger window boundary, plaintext coinbases |
 | **L3 (Docker)** | End-to-end: wallet container → mining nodes → block production → wallet scan | Real RandomX, real P2P, 120s block times |
 | **Benchmark** | Proof timing: Fee_V3 | Confirm proof generation < window boundary deadline |
 

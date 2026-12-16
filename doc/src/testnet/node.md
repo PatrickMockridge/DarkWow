@@ -49,8 +49,9 @@ rest of this tutorial assumes we are setting up a testnet node.
 > `darkwow-testnet`), and they use old `darkfid` paths. Do not use
 > `setup.sh`/`start.sh`/`docker-compose` from that directory.
 
-- **A node on the public testnet:** `darkwow node --role observer --identity <section>`
-  (or `--role miner` to mine). The top-level CLI execs `dwowd` with the role's flags.
+- **A node on the public testnet:** `darkwow node --role observer --identity <section> --keys keys.toml`
+  (or `--role miner` to mine; likewise `--role genesis`). The top-level CLI execs `dwowd` with the role's flags.
+  `--keys` is required — without it `dwowd` fails with "No --keys keys.toml provided".
 - **The containerized localnet/devnet pipeline:**
   `contrib/docker/darkwow-testnet/test_pipeline.sh` is the only entry point for that
   pipeline (see [Level 3](../dev/testing/level-3-localnet.md) and
@@ -145,28 +146,34 @@ Now it's time to initialize your wallet. For this we use `dwow_wallet`, a separa
 wallet CLI which is created to interface with the smart contract used
 for payments and swaps.
 
-First, you need to change the password in the `dwow_wallet` config. Open
+First, you need to set the wallet password in the `dwow_wallet` config. Open
 your config file in a text editor (the default path is
-`~/.config/dwow/dww_config.toml`). Look for the section marked
-`[network_config."testnet"]` and change this line:
+`~/.config/dwow/dww_config.toml`). Edit the `[network_config.darkwow-testnet]`
+section (there is no `[network_config."testnet"]` section in the shipped config)
+and set `wallet_pass`, or export `DWOW_WALLET_PASS`; there is no `changeme`
+default read.
 
 ```toml
-# Password for the wallet database
-wallet_pass = "changeme"
+[network_config."darkwow-testnet"]
+wallet_pass = "YOUR_PASSWORD"
 ```
 
-Initialize a wallet and create a keypair. See
+Initialize the wallet database schema. The wallet has no keygen/import step: it
+derives its identity from the `keys.toml` section selected by `--keys`/`KEYS_FILE`
+and `WALLET_NAME`, and hard-errors without them. Run with `WALLET_NAME=<section>`
+and `--keys <keys.toml>` (or `KEYS_FILE`). See
 [Wallet Architecture](../arch/wallet.md) for details. Use
 `-c bin/dww/dww_config.toml -n localnet` for localnet configuration.
 
 ### dwowd
 
-Now that `dwowd` configuration is in place, you can run it again and
-`dwowd` will start, create the necessary keys for validation of blocks
-and transactions, and begin syncing the blockchain.
+Now that `dwowd` configuration is in place, run it with `NODE_NAME=<section>`
+and `--keys keys.toml`. `dwowd` resolves the declared key for block validation
+from that section and begins syncing the blockchain; a missing file or section
+is a hard error, and no key is synthesized or cached.
 
 ```shell
-$ ./dwowd
+$ NODE_NAME=node0 ./dwowd --keys keys.toml
 
 [INFO] Initializing DarkWow node...
 [INFO] Node is configured to run with fixed PoW difficulty: 1
@@ -241,26 +248,27 @@ rpc_listen = "tcp://127.0.0.1:31347"
 > endpoints, so your traffic is not plaintext, as it contains your
 > wallet address used for the block rewards.
 
-To mine on DarkWow we need to add a recipient to `xmrig` that specifies
-where the mining rewards will be minted to. You now have to configure
-`xmrig` to use your wallet address as the rewards recipient, when it
-retrieves blocks from `dwowd` to mine. Make sure you have
-[initialized](#wallet-initialization) your wallet and grab your default
-address:
+The `xmrig` login (`-u`) is required by the Stratum protocol but is ignored for
+rewards: coinbase rewards always pay the node's own declared identity
+(`MiningRecipient::from_account`), and a non-empty login is logged with a warning.
+To spend the rewards, declare the same secret in a wallet `keys.toml` section and
+run the wallet with `WALLET_NAME=<section>` and `--keys keys.toml` (or
+`KEYS_FILE`) to obtain its address:
 
 ```shell
-./dwow_wallet wallet address
+$ WALLET_NAME=node0 ./dwow_wallet --keys keys.toml wallet address
 
 {YOUR_DARKWOW_WALLET_ADDRESS}
 ```
 
-> **Docker pre-configured wallet**: When running a Docker-based node, you can
-> skip the manual address extraction. Pass `WALLET_ADDRESS` and
-> `WALLET_SECRET_FILE` (bind-mounted file, not env var) to pre-seed the mining
-> keypair before the daemon starts. Coinbase rewards flow directly to your
-> wallet with no manual steps.
+> **Docker key declaration**: When running a Docker-based node, declare the node's
+> key in `keys.toml` mounted at `/run/config/keys.toml` and set `NODE_NAME` to its
+> section name (`[<NODE_NAME>] wallet_secret`). There is no
+> `WALLET_SECRET_FILE`/`WALLET_ADDRESS` key pre-seeding path; the
+> darkwow-testnet entrypoint always starts `darkwow node ... --keys
+> /run/config/keys.toml`. Coinbase rewards pay the declared node identity.
 > See the [darkwow-testnet README](https://github.com/PatrickMockridge/DarkWow/blob/linear-master/contrib/docker/darkwow-testnet/README.md#wallet-setup)
-> for the one-step setup.
+> for the Docker setup.
 
 Refer to [xmrig optimizations guide][2] to fully configure your system
 for maximum mining performance. Start `dwowd` as usual and then start
@@ -306,12 +314,19 @@ binary and its command enum has no `Interactive` variant (`F-604`). Everything b
 shell; the equivalent is a sequence of one-shot commands, and a background process if you want to
 keep receiving blocks.
 
+The public-testnet profile ships with `peers = []`; before syncing or scanning,
+configure `[network_config."darkwow-testnet".net]` in the wallet config with a
+full node peer, for example
+`peers = [{ url = "tcp+tls://<full-node-host>:31342" }]`. Every key-bearing
+command also needs `WALLET_NAME=<section>` and `--keys <keys.toml>` (or
+`KEYS_FILE`).
+
 Initialise the wallet database, then keep it in step with the chain:
 
 ```shell
-$ ./dwow_wallet -n darkwow-testnet wallet initialize
-$ ./dwow_wallet -n darkwow-testnet sync init
-$ ./dwow_wallet -n darkwow-testnet scan
+$ WALLET_NAME=node0 KEYS_FILE=keys.toml ./dwow_wallet -n darkwow-testnet wallet initialize
+$ WALLET_NAME=node0 KEYS_FILE=keys.toml ./dwow_wallet -n darkwow-testnet sync init
+$ WALLET_NAME=node0 KEYS_FILE=keys.toml ./dwow_wallet -n darkwow-testnet scan
 ```
 
 `scan` walks the chain against the wallet's subscribed set and inserts what belongs to it — this is
@@ -319,12 +334,12 @@ the step the shell's `subscribe` was doing, and it reports as it goes. Run it ag
 advances, or run the daemon to have blocks scanned as they arrive:
 
 ```shell
-$ ./dwow_wallet -n darkwow-testnet daemon
-$ ./dwow_wallet -n darkwow-testnet sync status
+$ WALLET_NAME=node0 KEYS_FILE=keys.toml ./dwow_wallet -n darkwow-testnet daemon
+$ WALLET_NAME=node0 KEYS_FILE=keys.toml ./dwow_wallet -n darkwow-testnet sync status
 ```
 
-A wallet that has not scanned reports a zero balance; `dwow_wallet wallet balance` is a summary of
-what has been scanned, not of the chain.
+A wallet that has not scanned reports a zero balance; `dwow_wallet wallet balance` (with the same
+`WALLET_NAME`/`KEYS_FILE` identity) is a summary of what has been scanned, not of the chain.
 
 
 ## Local Development and Custom Testnets

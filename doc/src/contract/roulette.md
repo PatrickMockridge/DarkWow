@@ -56,7 +56,7 @@ pub struct RouletteTable {
     pub house_capital: u64,           // Available for payouts
     pub max_straight_bet: u64,       // Max single number bet
     pub max_total_bet: u64,          // Max across all of a player's open bets
-    pub state: RouletteTableState,    // Active/WaitingForSpin/Spun/Closed
+    pub state: RouletteTableState,    // Active/WaitingForSpin/Spun/Settled/Closed
     pub spin_count: u64,
     pub winning_number: Option<u8>,
     pub bets_close_block: u64,
@@ -163,7 +163,7 @@ and ensure the correct bet or payout amount is transferred.
 
 1. **Block hash entropy**: Wheel spin uses blockchain randomness via [Entropy Module](./entropy.md)
 2. **Nullifiers**: Prevent double-claiming of bets
-3. **Signature verification**: Only house can spin/settle
+3. **House authorization**: `SpinWheelV1` proves house key knowledge via the `spin_wheel` circuit and compares `house_pub` coordinates; `SettleBetsV1` performs no caller authentication, so any caller can settle a `Spun` table.
 4. **Capital reservation**: Payout reserved when bet placed
 5. **Bets close block**: Bets cannot be placed after spin starts
 

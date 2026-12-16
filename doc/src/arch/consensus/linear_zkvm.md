@@ -1,183 +1,100 @@
 # Linear ZKVM Architecture
 
-> **Note:** This document describes a design vision. The types referenced here
-> (`ContractStoreAccess`, `SimpleDbAccess`, `BlockchainAccess`) are not yet
-> implemented as Rust source files. The actual WASM execution uses
-> `dwow_core::runtime::vm_runtime::Runtime` via `src/linear/src/execution.rs`.
+> **Note:** This document describes the implemented ZK proof verification and
+> WASM execution on the linear chain. There are no `linear_wasm_adapter.rs`,
+> `contract_store.rs`, or `linear_simple_db.rs` files and no
+> `ContractStoreAccess`, `SimpleDbAccess`, or `BlockchainAccess` traits; execution
+> uses the single `RuntimeBackend` trait implemented for `TxBackend`
+> (`src/linear/src/execution.rs`).
 
 How ZKVM functionality works on the linear blockchain architecture.
 
 ## Context
 
-The linear blockchain runs ZK proof verification and full WASM contract execution. This document explains how the complete ZKVM functionality (ZK proof verification + WASM contract execution) is provided via trait-based adapters.
+The linear blockchain runs ZK proof verification and full WASM contract execution.
+Proof verification lives in `src/linear/src/zk_verifier.rs`; WASM execution uses
+`dwow_core::runtime::vm_runtime::Runtime` through `src/linear/src/execution.rs`.
 
 ## ZKVM Components
 
 | Component | File | Purpose |
 |-----------|------|---------|
-| `verify_core_tx_with_tables` / `verify_single_tx` | `src/linear/src/zk_verifier.rs` | ZK proof verification for linear chain (`load_zkbin`, `decode_and_reconcile`) |
+| `verify_core_tx_with_tables` / `verify_single_tx` / `load_zkbin` / `decode_and_reconcile` | `src/linear/src/zk_verifier.rs` | ZK proof verification for linear chain |
 | `Runtime::new()` | `src/runtime/vm_runtime.rs` | Creates WASM runtime for contract execution |
-| WASM adapters | (design vision — not yet implemented) | Trait implementations for linear storage |
+| `RuntimeBackend` / `BackendPtr` | `src/runtime/vm_runtime.rs` | Single trait for contract storage, state DB, and chain queries; implemented by `TxBackend` in `src/linear/src/execution.rs` |
 
 ## Verification Architecture
 
-### Stateless Model (Linear)
+### Witness-Based Verification
 
-Linear blockchain uses embedded `zkbin_data` for verification without WASM execution:
+There is no `zkbin_data` field on `Block` and no `derive_vk()` function. Each
+non-coinbase transaction carries a witness containing the prover's core
+transaction (`dwow_core::tx::Transaction`: calls, proofs, `tx_commitment`,
+nullifiers).
 
-```rust
-fn derive_vk(
-    contract_id: &ContractId,
-    zkas_ns: &str,
-    zkbin_data: &[(ContractId, String, Vec<u8>, Vec<pallas::Base>)],
-) -> Option<VerifyingKey> {
-    // Find matching entry in embedded data
-    let (_, _, zkbin_bytes, _) =
-        zkbin_data.iter().find(|(cid, ns, _, _)| cid == contract_id && ns == zkas_ns)?;
-    // Decode and build VK directly
-    let zkbin = ZkBinary::decode(zkbin_bytes, false).ok()?;
-    let circuit = ZkCircuit::new(empty_witnesses(&zkbin).ok()?, &zkbin);
-    Some(VerifyingKey::build(zkbin.k, &circuit))
-}
-```
+- `decode_and_reconcile` (`zk_verifier.rs:71-165`) decodes the witness and
+  reconciles calls, nullifiers, and `tx_commitment` against the chain transaction;
+  mismatches are rejected.
+- `verify_core_tx_with_tables` (`zk_verifier.rs:288-357`) loads each
+  `(contract_id, namespace)` zkbin from the contracts sled tree via `load_zkbin`
+  (`store.get_contract_data`, `zk_verifier.rs:178-202`), calls `verify_zkp`, and
+  checks the proof's `tx_binding` against `core_tx.tx_commitment`.
+- Block acceptance also executes contract WASM via `execute_block`
+  (`bin/dwowd/src/block_acceptor.rs:621-636`); the metadata tables it accumulates
+  are what L2 proof verification checks.
 
 ### Verification Flow
 
 ```
-Block → zkbin_data [(ContractId, zkas_ns, zkbin_bytes, instances)] → derive_vk() → verify_zkp()
+Block tx witness → decode_and_reconcile → verify_core_tx_with_tables
+  → load_zkbin (contracts sled tree) → verify_zkp + tx_binding
 ```
 
 1. **Block inclusion**: dwowd validates all ZK proofs before adding transactions to blocks
-2. **Embedded data**: Proof verification data is stored in `zkbin_data` field
-3. **Stateless verification**: No WASM execution needed - VK derived from embedded bytes
+2. **Witness**: Proofs and the core transaction travel in the transaction witness, not in an embedded `zkbin_data` field
+3. **Verification scope**: `verify_zkp` is a pure function of proof, zkbin bytes and public inputs; full block acceptance is not stateless because it executes contract WASM (`execute_block`) to produce the metadata tables
 4. **Trust model**: Wallet scanner trusts dwowd's validation; only performs note decryption
 
 ## WASM Runtime Architecture
 
-### Trait-Based Storage Access
+### Single Backend Trait
 
-Linear uses trait abstractions for WASM contract storage:
-
-```rust
-pub trait ContractStoreAccess {
-    fn lookup(&self, cid: &ContractId, tree_name: &str) -> Result<[u8; 32]>;
-    fn init(&self, cid: &ContractId, tree_name: &str) -> Result<[u8; 32]>;
-    fn insert_bincode(&self, cid: ContractId, bincode: &[u8]) -> Result<()>;
-    fn get_bincode(&self, cid: &ContractId) -> Result<Vec<u8>>;
-}
-
-pub trait SimpleDbAccess {
-    fn insert(&self, tree: &[u8], key: &[u8], value: &[u8]) -> Result<()>;
-    fn get(&self, tree: &[u8], key: &[u8]) -> Result<Option<Vec<u8>>>;
-    fn remove(&self, tree: &[u8], key: &[u8]) -> Result<()>;
-    fn contains_key(&self, tree: &[u8], key: &[u8]) -> Result<bool>;
-}
-
-pub trait BlockchainAccess {
-    fn last_block_timestamp(&self) -> Result<Vec<u8>>;
-    fn last_block_height(&self) -> Result<u32>;
-    fn get_tx(&self, hash: &[u8; 32]) -> Result<Option<Vec<u8>>>;
-    fn get_tx_location(&self, hash: &[u8; 32]) -> Result<Option<Vec<u8>>>;
-    fn get_block_hash_by_height(&self, height: u32) -> Result<Option<Vec<u8>>>;
-}
-```
-
-### Adapter Implementations
-
-The `linear_wasm_adapter.rs` provides concrete implementations:
-
-```rust
-// Arc<LinearStore> implements ContractStoreAccess for WASM deployment
-impl ContractStoreAccess for Arc<LinearStore> {
-    fn lookup(&self, cid: &ContractId, tree_name: &str) -> Result<[u8; 32]> {
-        let tree_key = format!("_contract_state_{}_{}", cid.to_hex(), tree_name);
-        let hash = blake3::hash(tree_key.as_bytes());
-        Ok(*hash.as_bytes())
-    }
-    // ... insert_bincode, get_bincode, etc.
-}
-
-// Arc<LinearStore> implements SimpleDbAccess for state operations
-impl SimpleDbAccess for Arc<LinearStore> {
-    fn insert(&self, tree: &[u8], key: &[u8], value: &[u8]) -> Result<()> {
-        // tree is blake3 handle, key/value are state data
-        self.contracts.insert(full_key.as_bytes(), value)?;
-        Ok(())
-    }
-    // ... get, remove, contains_key
-}
-
-// Arc<CChainState> implements BlockchainAccess for state queries
-impl BlockchainAccess for Arc<CChainState> {
-    fn last_block_height(&self) -> Result<u32> {
-        Ok(self.height as u32)
-    }
-    fn get_tx(&self, hash: &[u8; 32]) -> Result<Option<Vec<u8>>> {
-        // Query LinearStore for transaction
-    }
-    // ...
-}
-```
+The runtime uses one `RuntimeBackend` trait (`src/runtime/vm_runtime.rs:67-97`) and
+`BackendPtr = Arc<dyn RuntimeBackend>`, replacing the earlier three-trait design.
+`TxBackend` implements `RuntimeBackend` (`src/linear/src/execution.rs:1124`). Its
+methods cover contract lookup/init/bincode, state DB insert/get/remove/contains_key,
+blockchain queries, and block-anchor append. None of `ContractStoreAccess`,
+`SimpleDbAccess`, `BlockchainAccess`, or `linear_wasm_adapter.rs` exists in the
+tree.
 
 ### Runtime Creation
-
-The `Runtime::new()` uses these trait objects:
 
 ```rust
 pub fn new(
     wasm_bytes: &[u8],
-    contract_store: Arc<dyn ContractStoreAccess>,  // For deploy phase
-    state_db: Arc<dyn SimpleDbAccess>,            // For exec/metadata/apply
-    blockchain: Arc<dyn BlockchainAccess>,         // For state queries
+    backend: BackendPtr,
     contract_id: ContractId,
-    verifying_block_height: u32,
-    block_target: u32,
+    verifying_block_height: BlockHeight,
+    block_target: BlockTarget,
     tx_hash: TransactionHash,
+    tx_commitment: [u8; 32],
     call_idx: u8,
 ) -> Result<Self>
 ```
 
-## ZkVerifier Integration
+`execute_block` constructs a `TxBackend` per call wrapping the shared canonical
+overlay (or an uncle's independent clone) plus the store, height, RandomX VM and
+`block_anchor_tree` handles, and passes it as `BackendPtr`.
 
-The `ZkVerifier` wraps the stateless `verify_zkp`:
+## ZK Verification Integration
 
-```rust
-pub struct ZkVerifier;
-
-impl ZkVerifier {
-    pub fn verify(
-        &self,
-        proof: &Proof,
-        zkbin_bytes: &[u8],
-        instances: &[pallas::Base],
-    ) -> bool {
-        verify_zkp(proof, zkbin_bytes, instances) == ZkVerifyResult::Ok
-    }
-}
-```
-
-Used in `CChainState`:
-
-```rust
-pub struct CChainState {
-    pub store: Arc<LinearStore>,
-    contract_store: Arc<dyn ContractStoreAccess>,
-    state_db: Arc<dyn SimpleDbAccess>,
-    pub consensus: PoWConsensus,
-    pub zk_verifier: ZkVerifier,  // ZK verification
-    height: AtomicU64,
-}
-
-impl CChainState {
-    pub fn new(store: Arc<LinearStore>) -> Self {
-        let zk_verifier = ZkVerifier;
-        // Create adapters for WASM runtime
-        let contract_store = crate::contract_store::LinearContractStore::new(store.clone());
-        let state_db = crate::linear_simple_db::LinearSimpleDb::new(store.clone());
-        // ...
-    }
-}
-```
+There is no `ZkVerifier` struct. `verify_zkp(proof, zkbin_bytes, instances)` is a
+free function called by `verify_core_tx_with_tables`; mempool admission uses
+`verify_single_tx` for witness decoding/reconciliation and proof-presence checks.
+`CChainState` has no `contract_store`, `state_db`, or `zk_verifier` fields; its
+actual fields include `store`, `supply_chain`, `consensus`, `finality_config`,
+`fee_window`, and `contract_risk_tracker`, plus the caches and trees declared in
+`src/linear/src/chain_state.rs:140-221`.
 
 ## Verification vs Execution
 
@@ -185,9 +102,9 @@ impl CChainState {
 |--------|--------------|--------------------------|
 | **Purpose** | Verify ZK proofs in blocks | Execute contract logic |
 | **Trigger** | Block sync, transaction validation | Contract calls in blocks |
-| **WASM** | Not used | `Runtime::new()` with wasmer |
-| **State** | Read-only zkbin_data | Read/write via trait adapters |
-| **Location** | `zk_verifier.rs` | `vm_runtime.rs` |
+| **WASM** | Used during block acceptance (`execute_block` supplies metadata tables); `verify_zkp` itself is pure | `Runtime::new()` with wasmer |
+| **State** | Read-only zkbin loaded from the contracts sled tree (`load_zkbin`) | Read/write via `RuntimeBackend` (`TxBackend`) |
+| **Location** | `zk_verifier.rs` | `execution.rs` / `vm_runtime.rs` |
 
 ## Key Files
 
@@ -196,19 +113,15 @@ impl CChainState {
 | `src/linear/src/execution.rs` | `execute_block` (WASM re-execution), `genesis_contracts` (9 deployments), `apply_genesis_deployments` |
 | `src/linear/src/zk_verifier.rs` | `verify_core_tx_with_tables`, `verify_single_tx`, `load_zkbin`, `decode_and_reconcile` |
 | `bin/dwowd/src/block_acceptor.rs` | Block acceptance pipeline with ZK verification |
-| `src/runtime/vm_runtime.rs` | `Runtime::new()`, WASM execution |
+| `src/runtime/vm_runtime.rs` | `Runtime::new()`, `RuntimeBackend`, WASM execution |
 
 ## Design Trade-offs
 
-### Linear's Approach (Stateless Verification)
-- **Pros**: Fast sync, no WASM overhead, simple trust model
-- **Cons**: Cannot extract ZK public inputs from WASM (must embed at block creation)
+### Linear's Verification Model
+- **Pros**: `verify_zkp` is stateless given zkbin bytes and public inputs; proof verification logic is local
+- **Cons**: Full block acceptance is not stateless — it runs `execute_block` WASM to obtain metadata tables and execute state transitions
 
-### Stateful WASM Execution
-- **Pros**: Can extract public inputs at verification time
-- **Cons**: Requires WASM runtime at every verification node
-
-The linear design assumes block producers have already executed WASM to extract ZK public inputs, which are then embedded in blocks for lightweight verification.
+The witness carries the prover's proofs and core transaction; the zkbin binaries are read from the contracts sled tree, not embedded in blocks. Public inputs come from contract metadata accumulated during `execute_block`, not from a `zkbin_data` block field.
 
 ## Related Documentation
 

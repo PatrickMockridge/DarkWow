@@ -5,13 +5,9 @@
 This document tracks the *claimed* verification status of all **31 zkVM opcodes**,
 **10 gadget files**, and **165 contract ZK circuits** under `src/contract/*/proof/` — across **31** contracts carrying a `proof/` directory (34 contract directories in all). The Orchard-class gate walks **177**, adding `proofs/core/` 10 and `bin/darkirc/proof/` 2; both counts are derived by `scripts/check-doc-canonical-counts.sh`, and the canonical table is in `proofs/README.md`.
 
-Read it with the corrections in `arch/zk/opcodes.md`: the 120-circuit Orchard-class audit is a
-**manual audit**, not a Lean result — `proofs/lean/src/DarkFi/Circuits/` contains no Lean
-declarations — and several opcode "SOUND" rows rest on assumptions enumerated in
-`proofs/lean/src/DarkFi/Axioms.lean`.
+Read it with the corrections in `arch/zk/opcodes.md`: the Orchard-class audit is a gate over the 177 `.zk` sources, not a Lean proof of the deployed circuits — `proofs/lean/src/DarkFi/Circuits/` now holds `InstanceDerivation.lean` (the statement model and theorems) and witness/input structures in `Token.lean`/`Bridge.lean`, while generated `Transcribed.lean`/`CircuitIndex.lean` carry the per-circuit verdicts — and several opcode "SOUND" rows rest on assumptions enumerated in `proofs/lean/src/DarkFi/Axioms.lean`.
 
-Build with `cd proofs/lean && lake build DarkFi` (a bare `lake build` compiles nothing and exits
-0). Run `python3 script/check_lean_axioms.py` for the assumption boundary.
+Build with `scripts/lean-build.sh build DarkFi Transcribed CircuitIndex` from the repository root (a bare `lake build` compiles nothing; direct `lake` is not permitted). Run `python3 script/check_lean_axioms.py` for the assumption boundary.
 
 ## Layer 1: Opcode Verification Status
 
@@ -56,9 +52,9 @@ Build with `cd proofs/lean && lake build DarkFi` (a bare `lake build` compiles n
 | `less_than_loose` | 0x52 | No | ⚠️ LOOSE | Remaining bits not enforced; constrains lower bits only |
 | `bool_check` | 0x53 | No | ✅ SOUND | Polynomial product: (v-0)(v-1)=0 → v∈{0,1} |
 | `is_equal_base` | 0x54 | Yes | ✅ FIXED | delta_invert constrained — purity constraint applied (0f69cd89) |
-| `less_than_or_equal` | 0x55 | Yes | ✅ SOUND | Exhaustive 1000×1000: 0 counterexamples |
+| `less_than_or_equal` | 0x55 | Yes | ✅ SOUND | Proved: `Gadgets.less_than_or_equal_sound` |
 | `not_base` | 0x56 | Yes | ✅ SOUND | Proved: `Comparison.not_base_correct` (added 2026-09-24) — `out = 1 - a` for `a ∈ {0,1}`, with the booleanness from `boolcheck_sound` |
-| `base_lt_strict` | 0x57 | Yes | ✅ SOUND | Exhaustive 1000×1000: 0 counterexamples |
+| `base_lt_strict` | 0x57 | Yes | ✅ SOUND | Proved: `Comparison.base_lt_strict_sound` |
 | `cond_select` | 0x60 | Yes | ✅ SOUND | cond∈{0,1} → output = if cond then a else b |
 | `zero_cond` | 0x61 | Yes | ✅ SOUND | Used in BurnV1 for dummy zero-value inputs |
 | `is_not_equal` | 0x62 | Yes | ✅ **FULLY PURE** | All 4 constraints; all witnesses fully determined |
@@ -79,34 +75,10 @@ EC base point that enabled unlimited minting for ~4 years. The vulnerability cla
 
 All 165 contract circuits — 177 by the gate's own walk — were audited for this pattern, and the audit is a gate that **passes** (0 unclassified; 2026-10-18, re-measured 2026-10-22):
 
-| Contract Group | Circuits | Free Instances | Status |
-|---------------|----------|----------------|--------|
-| PromissoryNote | 5 | 0 (C1 fixed) | ✓ |
-| NativeToken | 3 | 0 (C2, C4 fixed) | ✓ |
-| BearerBond | 4 | 0 (H3 fixed) | ✓ |
-| Stablecoin | 9 | 0 (M1 fixed) | ✓ |
-| Bridge | 6 | 0 | ✓ |
-| Dex | 6 | 0 | ✓ |
-| OtcSwap | 4 | 0 | ✓ |
-| DarkBet | 4 | 0 | ✓ |
-| Attestation | 10 | 0 | ✓ |
-| Identity | 8 | 0 | ✓ |
-| LaborMarket | 9 | 0 | ✓ |
-| Escrow | 4 | 0 | ✓ |
-| DAO Escrow | 6 | 0 | ✓ |
-| Auction | 6 | 0 | ✓ |
-| GameRoom | 5 | 0 | ✓ |
-| Casino (4 contracts) | 8 | 0 | ✓ |
-| Lottery | 2 | 0 | ✓ |
-| BettingStake | 5 | 0 | ✓ |
-| PoolStake | 4 | 0 | ✓ |
-| InsuranceMarket | 2 | 0 | ✓ |
-| DrainProtection | 1 | 0 | ✓ |
-| Subscription | 3 | 0 | ✓ |
-| RelayerEndowment | 3 | 0 | ✓ |
-| Oracle | 5 | 0 | ✓ |
-| Tender | 5 | 0 | ✓ |
-| Core (proof/) | 12 | 0 | ✓ |
+Per-group circuit counts are not maintained here — they drifted (the old table summed to 139 and
+omitted Box, Purse and MultiSig); all 165 contract circuits / 177 gate-walked sources are classified
+by `scripts/check-circuit-instance-derivation.sh`, which reports 0 unclassified. Its output is the
+census; quote the command rather than a copied table.
 
 **Result**: 1 vulnerability found and fixed. All circuits pass.
 
@@ -114,12 +86,12 @@ All 165 contract circuits — 177 by the gate's own walk — were audited for th
 
 | Theorem | Status |
 |---------|--------|
-| Pedersen additive homomorphism | ✅ VERIFIED |
-| Value conservation (no modular wraparound) | ✅ VERIFIED |
-| Nullifier determinism | ✅ VERIFIED |
-| Signature binding (H2 fix) | ✅ VERIFIED |
-| Merkle inclusion soundness | ✅ VERIFIED |
-| Zero-cond soundness | ✅ VERIFIED |
+| Pedersen additive homomorphism | ✅ VERIFIED (`Pedersen.pedersen_additive_homomorphism`) |
+| Value conservation (no modular wraparound) | ✅ VERIFIED (`CrossCutting.value_conservation_no_wraparound`) |
+| Nullifier determinism | ❌ NOT MODELLED |
+| Signature binding (H2 fix) | ❌ NOT MODELLED |
+| Merkle inclusion soundness | ❌ NOT MODELLED |
+| Zero-cond soundness | ❌ NOT MODELLED |
 
 ## Bugs Found and Fixed
 

@@ -6,8 +6,10 @@ adapted from Arweave to DarkWow's own chain context.
 
 For randomness theory and VRF-based approaches, see [Provable Randomness](provable_randomness.md).
 
-No single party controls the seed. The anchor height is committed before
-the entropy blocks exist — the seed is unpredictable at commitment time.
+No single party controls the seed. Callers collect the N blocks preceding the
+current verifying block (`current - 1` down to `current - N`) when they derive the seed; no
+contract records an anchor height via `get_last_block_height` or waits for blocks
+`H + 1` through `H + N`.
 
 ## Crate
 
@@ -24,19 +26,19 @@ dwow_entropy_contract = { path = "../entropy" }
 ## Protocol
 
 ```
-1. Record anchor height H = get_last_block_height()
+1. Read current verifying block height C = get_verifying_block_height()
        │
-2. Wait for N blocks to be mined (H+1 through H+N)
+2. Collect the N preceding block hashes (heights C-1 down to C-N)
        │
-3. Collect block hashes for each block
+3. derive_seed(&blocks) → u64 seed
        │
-4. derive_seed(&blocks) → u64 seed
-       │
-5. Use seed for game outcome (modulo for dice roll, card draw, etc.)
+4. Use seed for game outcome (modulo for dice roll, card draw, etc.)
 ```
 
-The anchor is recorded *before* the entropy blocks exist. Block hashes depend on
-all transactions in that block — collusion requires controlling the mining majority.
+No contract records an anchor height or waits for blocks `H+1..H+N`; callers collect the
+`N` blocks preceding the current verifying block at the point they derive the seed. Block
+hashes depend on all transactions in that block — collusion requires controlling the mining
+majority.
 
 ## API
 
@@ -49,9 +51,11 @@ block, feeds `height.to_le_bytes() || block_hash` into the hasher. Takes the fir
 ```rust
 use dwow_entropy_contract::{derive_seed, EntropyBlock};
 
-// Collect 3 blocks of entropy after the anchor height
+// Collect 3 preceding blocks of entropy at the verifying block
+let current = wasm::util::get_verifying_block_height()?.get();
 let mut blocks = Vec::new();
-for h in (anchor + 1)..=(anchor + 3) {
+for i in 0..3u64 {
+    let h = current.saturating_sub(i + 1);
     blocks.push(EntropyBlock {
         height: h,
         block_hash: wasm::util::get_block_hash(BlockHeight::from(h))?.0,
@@ -78,8 +82,9 @@ pub struct EntropyBlock {
 
 ## Trust Model
 
-- **Commitment before entropy**: The anchor height is recorded before the entropy
-  blocks are mined. No party knows the future block hashes.
+- **Commitment before entropy**: The bet/commitment is recorded before the reveal
+  transaction collects its entropy. No contract records an anchor height; callers collect the
+  already-mined blocks preceding the verifying block.
 - **No single party controls blocks**: DarkWow block hashes depend on all
   transactions submitted in that block. Manipulation requires mining majority.
 - **Verifiable provenance**: The block list (heights + hashes) can be stored
@@ -91,7 +96,7 @@ pub struct EntropyBlock {
 
 | Mudra (Arweave) | DarkWow |
 |-----------------|---------|
-| Post intent to Arweave as timestamp proof | Record anchor height in contract state |
+| Post intent to Arweave as timestamp proof | Collect preceding block hashes when deriving the seed |
 | Arweave block hashes via `arweave.net/block/height/{h}` | DarkWow block hashes via `wasm::util::get_block_hash(BlockHeight)` |
 | Arweave block time ~2 minutes | DarkWow block time (configurable) |
 | Blake3 derivation | Identical |
@@ -109,9 +114,9 @@ All betting contracts that need randomness import `dwow_entropy_contract` and ca
 | Roulette | Yes | Replaces manual `draw_winning_number` from block hash |
 | Baccarat | Yes | Replaces manual `deal_cards` from block hash |
 | Slot | Yes | Replaces manual u64 extraction from block hash bytes |
-| Darkbet Exchange | Yes | Settlement randomness |
+| Darkbet Exchange | No | Does not import entropy; market outcome is resolved by an oracle-supplied outcome in `ResolveMarketV1` |
 | Betting Stake | No | Staking only — no randomness needed |
-| Game Room | No | Game lobby — randomness delegated to individual games |
+| Game Room | No (not the entropy crate) | Has its own `EntropyMode::TrustedSetup` and `ContributeEntropyV1` (0x09) handler storing `room.combined_entropy`; it does not import `dwow_entropy_contract` |
 
 ## Test Vectors
 
@@ -129,11 +134,12 @@ The crate includes 7 test vectors (`cargo test -p dwow_entropy_contract`):
 
 ## Security
 
-- **Confirmation depth**: 1 block already provides strong entropy — the anchor was
-  committed before that block's hash existed. Each additional block defends against
-  deeper chain reorgs. 3 blocks is a practical default; 10 blocks is conservative.
+- **Confirmation depth**: 1 block already provides entropy — the verifying block's own
+  hash is not yet committed during execution, so callers can only use preceding blocks. Each
+  additional block defends against deeper chain reorgs. 3 blocks is a practical default; 10
+  blocks is conservative.
 - **No ZK proof needed**: The security is in the protocol (commitment before entropy
-  blocks exist), not in zero-knowledge proofs. Anyone can re-derive and verify.
+  collection), not in zero-knowledge proofs. Anyone can re-derive and verify.
 - **Independent verification**: Store the block list (heights + hashes). Any third
   party can call `derive_seed(&stored_blocks)` and confirm the outcome.
 

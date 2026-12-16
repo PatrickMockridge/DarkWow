@@ -114,8 +114,8 @@ plaintext, which the transaction hash commits to byte-for-byte. `Combinatorial/S
 now states the premise (`DeterminesObject`) and computes the consequence: `anonymitySet` is 1
 for a wire that publishes the id (`the_publishing_wire_collapses_the_anonymity_set`) and 3 for
 one whose observation does not depend on the object (`the_note_wire_keeps_the_anonymity_set`).
-Where the premise fails, N is 1 and `Transitions.l1_exceeds_l2`'s `N ^ K` is `1 ^ K = 1` — the
-L2 singleton count, which is the sense in which L1 collapses. `OBL-C145` is the register row,
+Where the premise fails, N is 1 and `Combinatorial.Transitions.l1TrajectoryCount N K`'s `N ^ K` is `1 ^ K = 1` — the
+L2 singleton count, which is the sense in which L1 collapses (the comparison theorem is `Combinatorial.ComplexityJump.l1_exceeds_l2`). `OBL-C145` is the register row,
 and `scripts/check-l1-wire-conformance.sh` prints what remains rather than this sentence counting
 it — `PASS: 0 declared wire leak(s) in promissory_note, box, purse; none new, none stale` after
 `box`/`Take`'s `contents_commit` was replaced by the one-way `box_tag` (`OBL-C184`). The gate's
@@ -428,7 +428,7 @@ and nominal L1 domain types — is at [contract-wasm-type-system.md Part C](cont
 The formal statement and mechanized proof are in:
 `proofs/lean/src/DarkFi/Combinatorial/GeneralTheorem.lean`
 (theorem `safe_l1_classification_sound`, theorem `exceeds_is_terminal`), and the
-combinatorial-asymmetry arithmetic is `Combinatorial.Transitions.l1_exceeds_l2`.
+combinatorial-asymmetry arithmetic is `Combinatorial.ComplexityJump.l1_exceeds_l2` (with the count definitions in `Combinatorial.Transitions`).
 The ceiling derivation is in `CeilingDerivation.lean`.
 The ceilings, their derivation, and the empirical bounds are in `safety.md`'s *L1 combinatorial
 bound*.

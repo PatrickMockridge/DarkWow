@@ -69,12 +69,14 @@ Level 3: Full transparency (opt-in)
 
 ## ZK Circuits
 
-- `create_swap_v1.zk`: Prove proposer has locked valid funds
-- `accept_swap_v1.zk`: Prove acceptor has locked matching funds
-- `execute_swap_v1.zk`: Prove both secrets known, locks valid
-- `cancel_swap_v1.zk`: Prove ownership for cancellation
-- `execute_swap_fee_v1.zk`: Prove fee calculation is correct
-- `execute_swap_slippage_v1.zk`: Prove slippage bounds are respected
+- `create_swap.zk`: Prove proposer has locked valid funds
+- `accept_swap.zk`: Prove acceptor has locked matching funds
+- `execute_swap.zk`: Prove both secrets known, locks valid
+- `cancel_swap.zk`: Prove ownership for cancellation
+- `execute_swap_fee.zk`: Prove fee calculation is correct
+- `execute_swap_slippage.zk`: Prove slippage bounds are respected
+- `update_config.zk`: Prove ownership for configuration changes
+- `set_transparency_level.zk`: Prove authority for transparency changes
 
 ### Signature Verification
 
@@ -129,10 +131,14 @@ No price discovery        ZK proof of match       Unlinkable              Opt-in
 ```
 src/contract/dex/
 ├── proof/
-│   ├── create_swap_v1.zk
-│   ├── accept_swap_v1.zk
-│   ├── execute_swap_v1.zk
-│   └── cancel_swap_v1.zk
+│   ├── create_swap.zk
+│   ├── accept_swap.zk
+│   ├── execute_swap.zk
+│   ├── execute_swap_fee.zk
+│   ├── execute_swap_slippage.zk
+│   ├── cancel_swap.zk
+│   ├── update_config.zk
+│   └── set_transparency_level.zk
 ├── src/
 │   ├── client/mod.rs
 │   ├── entrypoint.rs

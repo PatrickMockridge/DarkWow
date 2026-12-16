@@ -16,13 +16,13 @@ testing infrastructure is the platform that makes this possible.
 | Test contract model/serialization code | 1 | `cargo test -p dwow_<contract> --test integration` | seconds |
 | Deploy all contracts (no ZK proofs) | 1 | `cargo test -p dwowd test_pipeline -- --nocapture` | ~2 min |
 | Run full contract execution with ZK proofs | 2 | `cargo test --release -p dwowd test_heavyweight_<contract>` | 30-120s |
-| Run the test pipeline (4 modes) | 3 | `./contrib/docker/darkwow-testnet/test_pipeline.sh --mode native` | ~5 min |
+| Run the test pipeline (6 modes) | 3 | `./contrib/docker/darkwow-testnet/test_pipeline.sh --mode native` | ~5 min |
 | Run a multi-node blockchain locally | 3 | `docker compose -f contrib/docker/darkwow-testnet/docker-compose.yml --profile native up -d` | persistent |
 | Join or create a shared devnet | 4 | `docker run --network=host -e IS_SEED=true dwow-devnet:latest` | persistent |
 | Join the public testnet as a miner | 4 | `docker run --network=host -e ROLE=dwowd darkwow-testnet:latest` | persistent |
 | Run native mining + deploy contracts | N/A | `./contrib/docker/darkwow-testnet/join-testnet.sh --mode native` | ~10 min |
 | Run the full contract test suite | 3 | `./contrib/docker/darkwow-testnet/test-contracts.sh` | ~5 min |
-| Run a bridge relayer with endowment | 4 | `docker run --network=host -e MODE=full darkwow-bridge-node:latest` | persistent |
+| Run a bridge node (dwowd + contracts image; relayer half absent) | 4 | `docker run --network=host -e MODE=full darkwow-bridge-node:latest` | persistent |
 
 ## The Four Testing Levels
 
@@ -33,24 +33,26 @@ DarkWow ships with a four-level testing infrastructure. See the [Testing Overvie
 | Test contract model/serialization code | 1 | `cargo test -p dwow_<contract> --test integration` | seconds |
 | Deploy all contracts (no ZK proofs) | 1 | `cargo test -p dwowd test_pipeline -- --nocapture` | ~2 min |
 | Run full contract execution with ZK proofs | 2 | `cargo test --release -p dwowd test_heavyweight_<contract>` | 30-120s |
-| Run the test pipeline (4 modes) | 3 | `./contrib/docker/darkwow-testnet/test_pipeline.sh --mode native` | ~5 min |
+| Run the test pipeline (6 modes) | 3 | `./contrib/docker/darkwow-testnet/test_pipeline.sh --mode native` | ~5 min |
 | Run a multi-node blockchain locally | 3 | `docker compose -f contrib/docker/darkwow-testnet/docker-compose.yml --profile native up -d` | persistent |
 | Join or create a shared devnet | 4 | `docker run --network=host -e IS_SEED=true dwow-devnet:latest` | persistent |
 | Join the public testnet as a miner | 4 | `docker run --network=host -e ROLE=dwowd darkwow-testnet:latest` | persistent |
 | Run native mining + deploy contracts | N/A | `./contrib/docker/darkwow-testnet/join-testnet.sh --mode native` | ~10 min |
 | Run the full contract test suite | 3 | `./contrib/docker/darkwow-testnet/test-contracts.sh` | ~5 min |
-| Run a bridge relayer with endowment | 4 | `docker run --network=host -e MODE=full darkwow-bridge-node:latest` | persistent |
+| Run a bridge node (dwowd + contracts image; relayer half absent) | 4 | `docker run --network=host -e MODE=full darkwow-bridge-node:latest` | persistent |
 
 ### Level 3 — Containerized Localnet (test_pipeline.sh)
 
-The test pipeline supports four modes — two local devnet modes plus two join modes for connecting to the public testnet as an external participant. Each mode builds Docker images, starts the stack, and runs 10-12 sequential verification phases (clean, prereqs, wallet, build, start, container verification, RPC health, mining activity, block production, report, plus persistence and seed fallback for join modes).
+The test pipeline supports six modes — three local devnet modes (`native`, `merge`, `bridge`), two join modes (`join-native`, `join-merge`) for connecting to the public testnet as an external participant, and a wallet-only mode (`wallet`). Each pipeline mode builds Docker images, starts the stack, and runs 10-12 sequential verification phases (clean, prereqs, wallet, build, start, container verification, RPC health, mining activity, block production, report, plus persistence and seed fallback for join modes).
 
 ```bash
-# Full pipeline — 4 modes (clean → build → verify)
+# Full pipeline — 6 modes (clean → build → verify)
 ./contrib/docker/darkwow-testnet/test_pipeline.sh --mode native
 ./contrib/docker/darkwow-testnet/test_pipeline.sh --mode merge
+./contrib/docker/darkwow-testnet/test_pipeline.sh --mode bridge
 ./contrib/docker/darkwow-testnet/test_pipeline.sh --mode join-native
 ./contrib/docker/darkwow-testnet/test_pipeline.sh --mode join-merge
+./contrib/docker/darkwow-testnet/test_pipeline.sh --mode wallet
 ```
 
 See the [darkwow-testnet README] for the full modes comparison table, Docker image catalog, and compose profile reference.
@@ -96,15 +98,17 @@ the **public DarkWow testnet**. The image runs the node (dwowd); the wallet
 ```bash
 docker pull darkwow-testnet:latest
 
-# Native RandomX mining (solo)
+# Native RandomX mining (solo). Mount a keys.toml with a declared section
+# [node0] wallet_secret and name that section with NODE_NAME. Use
+# NODE_ROLE=genesis on the single genesis authority; NODE_ROLE=miner elsewhere.
 docker run -d --name dwow-node --network=host \
     -e ROLE=dwowd \
-    -e WALLET_ADDRESS="<bs58-address>" \
-    -e WALLET_SECRET_FILE=/run/secrets/mining_secret \
+    -e NODE_ROLE=miner \
+    -e NODE_NAME=node0 \
     -e SEED_ADDR=lilith0.dark.fi:31340,lilith1.dark.fi:31340 \
     -e MAGIC_BYTES=68,82,75,87 \
+    -v /path/to/keys.toml:/run/config/keys.toml:ro \
     -v /data/dwowd:/root/.local/share/dwow/dwowd \
-    -v /path/to/secret:/run/secrets/mining_secret:ro \
     darkwow-testnet:latest
 
 # Merge mining (Monero testnet + DarkWow via p2pool) — use join-testnet.sh
@@ -182,7 +186,8 @@ enable the Monero finality anchor with `--finality-enable-monero` and
 optionally configure a monerod RPC endpoint for full anchor verification:
 
 ```bash
-dwowd --network darkwow-testnet --finality-enable-monero \
+NODE_NAME=node0 dwowd --network darkwow-testnet --keys keys.toml \
+    --finality-enable-monero \
     --monerod-rpc-url http://127.0.0.1:18081/json_rpc
 ```
 

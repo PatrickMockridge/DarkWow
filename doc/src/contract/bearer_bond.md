@@ -22,13 +22,13 @@ register rows `OBL-C248`, `OBL-C275` and `OBL-C276` close on the refusal.
 
 | Opcode | Function | Who | Does | ZK Circuits |
 |--------|----------|-----|------|-------------|
-| `0x00` | IssueStakeV1 | **Refused** | `AuthorityModelUnavailable`: the issuer is a caller-supplied `ContractId` with no proof of control | *(none)* |
+| `0x00` | IssueStakeV1 | **Refused** | `AuthorityModelUnavailable`: the issuer is a caller-supplied `ContractId` with no proof of control | BlindOutput_V2 (manifest still requires proof; exec refuses) |
 | `0x01` | TransferStakeV1 | Holder | Transfer stake to new holder. `last_claim_block` preserved — unclaimed interest travels with the commitment | Burn_V2, BlindOutput_V2 |
-| `0x02` | RequestInterestV1 | **Refused** | `AuthorityModelUnavailable`: `total_staked` is never updated, so interest computes against zero | *(none)* |
+| `0x02` | RequestInterestV1 | **Refused** | `AuthorityModelUnavailable`: `total_staked` is never updated, so interest computes against zero | Burn_V2 (manifest still requires proof; exec refuses) |
 | `0x03` | EmergencyUnstakeV1 | Holder | Exit before maturity when coverage < 100% | Burn_V2, Redeem_V2 |
 | `0x04` | UnstakeV1 | Holder | Withdraw principal at or after maturity. Rejects if `current_block < maturity_block` | Burn_V2, Redeem_V2 |
 | `0x05` | BurnStakeV1 | Issuer | Retire staking pool, destroy remaining stake commitments | Burn_V2 |
-| `0x06` | ProveCoverageV1 | **Refused** | `AuthorityModelUnavailable`: the report is unauthenticated; anyone could post it | *(none)* |
+| `0x06` | ProveCoverageV1 | **Refused** | `AuthorityModelUnavailable`: the report is unauthenticated; anyone could post it | ProveCoverage_V2 (manifest still requires proof; exec refuses) |
 | `0x07` | VerifyCoverageV1 | Holder | Read latest coverage report from `bonds_info` tree (read-only, no state change) | *(none)* |
 | `0x08` | PayInterestV1 | Issuer | Pay a pending interest claim. Creates fresh payment commitment (BlindOutput_V2) to holder's payment key. Updates `last_claim_block`, marks claim Paid. | BlindOutput_V2 |
 | `0x09` | RegisterSeriesV1 | Anyone | **Create the bond series record every other state-changing endpoint reads.** Keyed by `series_asset_id`; sets the series' `interest_rate_bps`, `maturity_block` and `issuer_contract`. Must be the first call on a fresh chain — `IssueStakeV1` requires the record it writes. | *(none)* |
@@ -80,6 +80,7 @@ EmergencyUnstakeV1:
 ```rust
 struct EmergencyUnstakeParamsV1 {
     bond_input: BondInput,
+    coverage_report: CoverageReport,
     receipt_commitment: pallas::Base,        // the zero-value receipt's note commitment
     receipt_token_commit: pallas::Base,      // the receipt's own token commitment
     receipt_spend_hook: pallas::Base,
@@ -169,7 +170,8 @@ struct RequestedClaim {
 }
 ```
 
-The claim is keyed by `(bond_token_commit, claim_block)`. **`last_claim_block` is
+The claim is keyed by `(bond_commitment, claim_block)` where `bond_commitment` is the bond's
+note commitment (not `token_commit`). **`last_claim_block` is
 NOT updated yet.** The bond commitment stays exactly as it was. The pending claim record
 is the only on-chain trace.
 
@@ -181,7 +183,9 @@ with a BlindOutput_V2 payment commitment addressed to the holder's `payment_key`
 
 The entrypoint:
 1. Looks up the claim record, verifies `status == Pending`
-2. Looks up a coverage report for the series — the issuer must have proven reserves
+2. Checks only that a key exists at `[series_asset_id || 0u64]` in `bonds_info`; it does not
+   decode a coverage report or verify `reserves`/`coverage_ratio_bps >= 10000` (and
+   `ProveCoverageV1` is refused, so no report can normally be written)
 3. Updates `last_claim_block` on the stake commitment to `claim_block`
 4. Stores the payment commitment in the commitment set
 5. Marks the claim `status = Paid`
@@ -197,11 +201,13 @@ unlinkable — the issuer cannot track the holder across payments.
 - **No lost funds if the issuer drags their feet.** `last_claim_block` is only
   advanced when the issuer actually pays. If the issuer never pays, the holder
   hasn't lost their claim right — the pending record is on-chain evidence.
-- **Ringfencing is enforced.** The coverage check in PayInterestV1 means the
-  issuer must have filed a coverage report proving `reserves >= total_outstanding
-  + total_interest_obligation` for the series. If they haven't set money aside,
-  they can't pay claims, coverage deteriorates, the series voids, and holders
-  can EmergencyUnstakeV1.
+- **Ringfencing is intended to be enforced.** The coverage check in PayInterestV1 is meant to
+  require an issuer coverage report proving `reserves >= total_outstanding
+  + total_interest_obligation` for the series. In the current code it only checks that a key
+  exists at `[series_asset_id || 0u64]`; it does not decode the report or verify
+  reserves/`coverage_ratio_bps >= 10000`, and `ProveCoverageV1` is refused. If the issuer
+  has not set money aside, coverage deteriorates, the series voids, and holders can
+  EmergencyUnstakeV1.
 - **The same nullifier appears twice — by design.** It's revealed in the
   RequestInterestV1 public inputs (identifying which bond) and again later
   when the bond is transferred or unstaked (the actual consumption). This is
@@ -294,8 +300,8 @@ issuance, and nothing stops that except the entrypoint's own check.
 
 ### BondSeriesInfo
 
-Per-series configuration stored in `bonds_info` tree, keyed by
-`poseidon_hash(series_asset_id)`:
+Per-series configuration stored in `bonds_info` tree, keyed directly by the 32-byte
+`series_asset_id.to_repr()` (no Poseidon hash):
 
 ```rust
 struct BondSeriesInfo {
@@ -336,7 +342,8 @@ struct CoverageReport {
 ### RequestedClaim
 
 On-chain record of a pending or paid interest claim, stored in `bonds_info`
-keyed by `(token_commit, claim_block)`:
+keyed by `(bond_commitment, claim_block)` where `bond_commitment` is the bond's note
+commitment (not `token_commit`):
 
 ```rust
 enum ClaimStatus {
@@ -384,31 +391,37 @@ duplicate requests for the same period in the meantime.
 
 ## Coverage
 
-**ProveCoverageV1** proves reserves cover total obligations: `total_outstanding +
-total_interest_obligation`. A dedicated circuit (`ProveCoverage_V2`) computes the ratio as an
+**ProveCoverageV1 is currently refused** with `AuthorityModelUnavailable` before any state read
+(see Status), so no coverage report can be submitted through the contract.
+
+The circuit (`ProveCoverage_V2`) is intended to prove reserves cover total obligations:
+`total_outstanding + total_interest_obligation`. It computes the ratio as an
 integer quotient — `base_div` computes `a·b^(p−2)`, a number near *p*, not a ratio:
 
 ```
 coverage_ratio_bps = floor(reserve_amount * 10000 / (total_outstanding + total_interest_obligation))
 ```
 
-The entrypoint checks that the series and block are named, that the report does not already exist
-for that block, and nothing else:
+The retained dead handler would check that the series and block are named, that the report does
+not already exist for that block, that `total_outstanding`, `reserve_amount` and `report_block`
+are nonzero, that `report_block` is not in the future, and that it is newer than the series'
+latest report. It does **not** require
+`reserve_amount >= total_outstanding + total_interest_obligation` or
+`coverage_ratio_bps >= 10000`. A report *below* 100% is admitted on purpose: it voids the series.
+The ratio, not a rejection, is the mechanism.
 
-- it does **not** require `reserve_amount >= total_outstanding + total_interest_obligation`, and
-- it does **not** require `coverage_ratio_bps >= 10000`.
+Coverage reports cannot currently be submitted by the issuer or any holder: `ProveCoverageV1`
+refuses unconditionally. Reports already stored in the `bonds_info` tree remain readable by
+`VerifyCoverageV1`.
 
-Both of those lines were wrong until 2026-09-20. A report *below* 100% is admitted on purpose: it
-voids the series, and voiding is what makes `EmergencyUnstakeV1` reachable — rejecting sub-100%
-reports is what had made emergency unstake unreachable. The ratio, not a rejection, is the
-mechanism.
+**EmergencyUnstakeV1** is specified to unlock when `coverage_ratio_bps < 10000` and the holder
+submits an authenticated `CoverageReport` proving under-collateralization; the entrypoint is
+supposed to verify the report before allowing early exit.
 
-Coverage reports can be submitted by the issuer or any holder. Reports are
-stored in the `bonds_info` tree.
-
-**EmergencyUnstakeV1** unlocks when `coverage_ratio_bps < 10000`. The holder
-submits a `CoverageReport` proving under-collateralization. The entrypoint calls
-`is_coverage_voided()` to verify the report before allowing early exit.
+**Implementation status:** `emergency_unstake_v1` calls `is_coverage_voided` on the
+caller-supplied `params.coverage_report`, which only tests `coverage_ratio_bps < 10000`. It never
+looks up a stored report, verifies a proof of it, or checks `series_asset_id` against the stake,
+so a holder can supply a voiding struct.
 
 ## How to Use
 
@@ -529,9 +542,9 @@ The `bonds_info` tree is unique to bearer bond. PN has no equivalent.
   the issuer hasn't withdrawn them.
 - **No coverage freshness requirement.** A report filed at block N has no expiry.
   The issuer could withdraw reserves after filing and never file again.
-- **Emergency unstake requires a prior report.** If no coverage report exists
-  for a series, holders cannot prove under-collateralization even if the issuer
-  is insolvent.
+- **Emergency unstake does not require a stored report.** `emergency_unstake_v1` trusts a
+  caller-supplied `CoverageReport`: if its `coverage_ratio_bps < 10000`, the holder can exit
+  without any prior report or authentication.
 - **Interest is deterministic but uninsured.** The math is always correct, but
   if the issuer is insolvent, holders may not recover funds despite correct
   computation.

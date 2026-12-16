@@ -2,7 +2,7 @@
 
 > **Note:** The linear blockchain runs on a single `CChainState`
 > (`src/linear/src/chain_state.rs`). The architecture described here (TxBackend
-> per-transaction execution, overlay, uncle-merkle) maps to that type.
+> per-call execution, shared overlay, uncle-merkle) maps to that type.
 
 The linear blockchain is DarkWow's consensus architecture using **Uncle Merkle consensus** with **RandomX proof-of-work** — a deterministic design where the canonical chain with the most accumulated work obligates offering uncle chains a one-time option to form a side chain and share the PoW reward.
 
@@ -85,8 +85,9 @@ When verifying an `UncleProof` — the header it is about arrives as an argument
 (`verify_uncle_proof(header, proof, merkle_root, target)`, `src/linear/src/block.rs:502`):
 
 1. **PoW Hash Verification**: re-compute the RandomX PoW hash from the **header argument** using its
-   `randomx_key`. There is no stored `pow_hash` to compare against; the computed hash is used in
-   step 2 and then as the merkle leaf in step 3.
+   `randomx_key`. There is no stored `pow_hash` to compare against; the computed hash is used only
+   in step 2 (the target check). The merkle leaf in step 3 is
+   `blake3(header.to_mining_blob())`, not the computed PoW hash.
 
 2. **Target Check**: verify the PoW hash meets the target (`hash_u32 <= target`). Higher target =
    easier mining. The target is the one at **the uncle's own height**, not the canonical block's
@@ -119,14 +120,14 @@ path and position against `merkle_root`. `UncleProof` holds only `merkle_path` a
 The canonical block's `uncle_merkle_root` is built from uncle proofs:
 
 ```rust
-pub fn build_uncle_merkle(uncles: &[UncleBlock]) -> (blake3::Hash, Vec<UncleProof>) {
-    // 1. Compute pow_hash for each uncle using their randomx_key
+pub fn build_uncle_merkle(uncles: &[UncleBlock]) -> ([u8; 32], Vec<UncleProof>) {
+    // 1. Leaves are blake3::hash(&uncle.header.to_mining_blob())
     // 2. Build merkle tree using blake3 for structure (not PoW)
-    // 3. Return root and proofs with position information
+    // 3. Return root and proofs carrying merkle_path and position
 }
 ```
 
-The merkle tree itself uses blake3 for structure (for efficient verification), while RandomX provides the actual PoW security.
+The merkle tree uses blake3 only for structure (leaves are `blake3::hash(&uncle.header.to_mining_blob())`); it computes no RandomX hash. PoW is computed and checked separately by `verify_uncle_proof`.
 
 ## Reward Distribution
 
@@ -155,23 +156,28 @@ other way around.
 ### Architecture
 
 ```
-TxBackend (per-transaction state access)
-├── overlay: SledTreeOverlay     ← in-memory buffer, no sled writes during execution
-└── store: Arc<LinearStore>      ← read-only contract data lookups
+TxBackend (per-call execution state access)
+├── overlay: Arc<Mutex<SledTreeOverlay>>  ← shared canonical overlay, or independent clone for uncle calls
+├── store: Arc<LinearStore>               ← read-only contract data lookups
+├── height: BlockHeight
+├── vm: Arc<Mutex<RandomXVM>>
+└── block_anchor_tree: Arc<Mutex<MerkleTree>>
 
-CChainState (pure coordinator — never enters execution path)
+CChainState (coordinator — execution reaches WASM through TxBackend)
 ├── Validates PoW, merkle roots, uncle proofs
-├── Dispatches transactions sequentially through TxBackend
-├── Merges per-tx diffs deterministically (sort by tx hash, canonical-first)
-└── Commits atomically via single sled::Batch
+├── Dispatches calls sequentially in block order on the shared canonical overlay
+├── Merges uncle diffs afterwards (canonical wins via remove_diff; uncle-vs-uncle duplicate key writes rejected)
+└── Commits atomically via a single sled batch/transaction
 ```
 
 ### Key principles
 
-1. **Transaction is the fundamental primitive.** Each contract call executes with
-   its own `TxBackend` — a minimal struct containing only a `SledTreeOverlay`
-   (in-memory state buffer) and an `Arc<LinearStore>` (read-only contract data).
-   The `CChainState` coordinator never enters the WASM execution path.
+1. **Transaction is the fundamental primitive.** Each contract call constructs a
+   `TxBackend` wrapping the block's `SledTreeOverlay` (in-memory state buffer),
+   `Arc<LinearStore>` (read-only contract data), block height, RandomX VM handle,
+   and `block_anchor_tree` handle. Canonical calls share one overlay, so call N
+   observes all writes of calls 1..N-1. The `CChainState` coordinator never
+   enters the WASM execution path.
 
 2. **`sled_overlay` is an atomicity device, not a parallelism mechanism.**
    `SledTreeOverlay::checkpoint()` and `revert_to_checkpoint()` ensure per-call
@@ -184,24 +190,26 @@ CChainState (pure coordinator — never enters execution path)
    broadcast + acceptance metadata — not an execution primitive.
 
 4. **Uncle-merkle cascades naturally.** Uncle blocks are alternative merkle trees
-   of transactions. Each uncle's transactions execute with the same overlay
-   isolation as canonical transactions. After all results are collected,
-   canonical writes take precedence on key conflicts (uncle diffs subtract the
-   canonical total before merging).
+   of transactions. Uncle calls do not share the canonical overlay: each executes
+   against an independent clone of the pre-block overlay, and uncle diffs are
+   merged afterwards with canonical-wins semantics (`remove_diff`). Uncle-vs-uncle
+   duplicate key writes reject the block with `DuplicateKeyConflict`.
 
-5. **Deterministic merge.** Results are sorted by transaction hash bytes.
-   Canonical results are applied first, then uncle results (with canonical
-   conflicts subtracted). This guarantees deterministic state regardless of
-   execution order.
+5. **Deterministic merge.** Canonical calls execute sequentially in block order on
+   one shared overlay. Uncle results are merged afterwards in job order; canonical
+   writes win via `remove_diff`, and duplicate writes between uncles are rejected
+   with `DuplicateKeyConflict`. Execution order is fixed by block/transaction/call
+   order, not by sorting results.
 
 ### Execution model
 
 Transactions execute sequentially on the calling thread, matching upstream
-DarkFi's proven pattern. The architecture supports parallelism — each
-transaction has independent state scope via its own `TxBackend` — but wasmer's
-current concurrency model (cross-Engine `Module` reuse) is not safe for
-concurrent instantiation. When wasmer matures, parallelism is a one-line change:
-wrap the execution loop in `thread::spawn`.
+DarkFi's proven pattern. All canonical calls of a block share one `SledTreeOverlay`
+and each call constructs a `TxBackend` wrapping that shared overlay; per-call
+`checkpoint()`/`revert_to_checkpoint()` gives transaction-call atomicity. Uncle
+calls use independent clones of the pre-block overlay. The architecture could
+support parallelism when wasmer's current concurrency model (cross-Engine `Module`
+reuse) is safe for concurrent instantiation; today execution is sequential.
 
 ## WASM Contract Model
 
@@ -280,11 +288,12 @@ anchored block cryptographically infeasible.
 
 ## RPC Endpoint
 
-The `blockchain.get_block_linear` RPC endpoint returns wallet-compatible blocks:
+The `blockchain.get_block_linear` RPC endpoint returns the `Block` serialized as a JSON
+string (`serde_json::to_string`), not a base64-encoded adapter:
 
 ```
 Request:  {"jsonrpc": "2.0", "method": "blockchain.get_block_linear", "params": [height], "id": 1}
-Response: {"jsonrpc": "2.0", "result": "base64encodedLinearBlockAdapter", "id": 1}
+Response: {"jsonrpc": "2.0", "result": "{\"header\":{...},\"transactions\":[...]}", "id": 1}
 ```
 
 ## ZK Verification
@@ -305,4 +314,4 @@ ZK proof verification follows a two-point model ([mempool.md §4](../mempool.md)
 ## Limitations
 
 1. **DarkLeaf tree**: Contract call hierarchy uses DarkLeaf at execution time (`src/linear/src/execution.rs`) — child call traversal is supported.
-2. **Simplified state**: No overlay/rollback system means deterministic, reproducible state — a design feature, not a limitation.
+2. **Overlay-backed state**: State uses `SledTreeOverlay`; each contract call has `checkpoint()`/`revert_to_checkpoint()` atomicity; all canonical writes share one overlay and commit in a single sled batch.

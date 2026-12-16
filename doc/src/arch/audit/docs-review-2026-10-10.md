@@ -8,6 +8,10 @@ review. It is **not a home**: remediation moves each confirmed finding to where 
 new `OBL-*` row in [the register](../verification-hazop.md), or a new gate) and records the stamp in the
 `<!-- promotion-log -->` block at this file's foot, which `scripts/check-ledger-promotion.sh` reads.
 
+**Remediation status:** the promotion log records a destination for every confirmed finding; the
+gate reports 270 promoted, 0 pending and 3 refuted. The findings and adjudication below remain the
+dated record.
+
 ## Why this exists
 
 The repository instruments its **code** heavily (≈30 gates pin circuit ↔ entrypoint ↔ client ↔
@@ -71,7 +75,7 @@ See the Phase 4 section below.
 **The review is complete and fully adjudicated:** all four phases recorded, every row refuted-or-not.
 Totals — **486 findings; 239 confirmed rows**, of which **~25 are `CODE-VIOLATES-ITS-OWN-SPEC` owned
 by no existing row** (the Phase-2 `F-3xx` and Phase-3 `F-5xx` sets), the rest the record drifting from
-the code. The next exercise is remediation.
+the code. Remediation destinations are recorded in the promotion log below.
 
 ---
 

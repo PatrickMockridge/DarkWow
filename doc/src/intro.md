@@ -15,7 +15,7 @@ stateless verification, sovereign keys with a wallet that is a pure
 mathematical function, Lean4-verified ZKVM opcodes, zero premine, and
 per-block Pedersen mass balance for supply audit. It ships 32
 smart contracts, nine deployed at genesis, all built on the same o-cap +
-ZK substrate with a five-level deterministic test pipeline.
+ZK substrate with a four-level deterministic test pipeline.
 
 Built on a proven chassis — Satoshi's 21M DRKW supply target with perpetual tail emission,
 Monero's RandomX mining, continuous exponential decay — plus a novel zkVM
@@ -63,9 +63,9 @@ the spec.
 | Uncle Merkle consensus (RandomX PoW) | [IMPLEMENTED] | `src/linear/` |
 | Exponential reward schedule | [IMPLEMENTED] | `src/sdk/src/blockchain.rs` |
 | Pedersen uncle coinbase split | [IMPLEMENTED] | `src/linear/src/chain_state.rs` |
-| Caribina (Arweave) anchoring finality | [IMPLEMENTED] — anchors are published; the verifier is dead code outside tests (`OBL-C63`) | `src/linear/src/caribina/` |
+| Caribina (Arweave) anchoring finality | [IMPLEMENTED] — anchors are published and the local `verify_anchor_proof` veto is enforced in `connect_block` and the mining paths (`OBL-C63` fixed); `verify_anchor` (gateway fetch) remains the opt-in live-conformance arm | `src/linear/src/caribina/` |
 | Monero merge-mining + anchoring | [IMPLEMENTED] — merge mining is live; the anchoring gadget has never been switched on (`OBL-C67`) | `src/linear/src/monero/` |
-| nullifier_root block header verification | [IMPLEMENTED] | `src/linear/src/chain_state.rs` |
+| nullifier_root block header verification | **[RESERVED — not implemented]** — `[0u8; 32]` at every construction site and in the PoW preimage; nothing compares it | `src/linear/src/block.rs` |
 | Supply audit (Pedersen mass balance) | [IMPLEMENTED] | `src/linear/src/proof_of_token_balance.rs` |
 | 9 genesis contracts | [IMPLEMENTED] | `src/contract/<name>/` |
 | 32 contracts (31 manifests; deployooor has none) | [IMPLEMENTED] | `src/contract/<name>/` |

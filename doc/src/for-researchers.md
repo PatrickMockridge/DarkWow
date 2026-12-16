@@ -53,10 +53,10 @@ into capabilities.
 
 ## Formal verification: Lean4
 
-DarkWow has 81 Lean4 proof files under `proofs/lean/src/` verifying:
-- **36 capability-type pairs** are pairwise non-bisimilar (zero `sorry`)
-- `LessThanOrEqual`, `IsNotEqual`, `BaseDiv` opcodes are sound
-- The Authorization Inversion Theorem: `∀a,b. bisimilar(a,b) ⟹ barbs(a) = barbs(b)`
+DarkWow has 81 Lean4 source files under `proofs/lean/src/`. Among the proved results:
+- the 17 primitive types have pairwise-distinct barb sets (`primitiveTypesAreParetoEfficient`) and 10 non-unifiable type pairs are proved distinct (`Distinction.lean`); no Lean theorem proves 36 capability-type pairs non-bisimilar (the 36-pair capability suite is the Python `capability_discovery.py` model over 9 processes), and `resourceDistinctness_is_false` (`Composition.lean`) refutes resource-level distinctness for the purse pair
+- opcode soundness theorems where named in [`arch/zk/opcodes.md`](arch/zk/opcodes.md) (`Gadgets.less_than_or_equal_sound`, `Gadgets.is_not_equal_fully_pure`, `BaseDivGadget.{sqMulGo_eq,sqMul_eq,sqMul_is_inverse,sqMul_zero}` and `Arithmetic.base_div_mul_cancel`, the BaseDiv results under `pallasPrime`), with manual verdicts elsewhere
+- Authorization Inversion (type-level): `Nonempty (CapabilityType r s) ↔ ∃ primitives, r.requiredBarbs ⊆ compose primitives` (`authorizationInversion_TypeLevel`); the ZK bridge `CircuitDerivable` is supplied by `CircuitIndex` for 12 pairs using `DisclosureRule`, not a Halo2 model. Strong bisimilarity implies matching barbs is the separate `strongbisim_barb_eq` (`Semantics/LTS.lean`).
 
 Proofs are in the `proofs/lean/` directory (the `DarkFi` namespace in module
 paths is a historical artifact from the upstream fork — all proofs have been

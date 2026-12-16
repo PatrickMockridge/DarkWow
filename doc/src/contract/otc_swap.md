@@ -105,7 +105,7 @@ Bob knows the swap is fully funded before he commits.
 | CreateSwapV1 | 0x01 | Alice | Propose swap parameters on-chain |
 | FundSwapV1 | 0x02 | Alice | Lock Alice's commitments via child transfer |
 | ExecuteSwapV1 | 0x03 | Bob | Lock Bob's commitment + atomic release of both |
-| CancelSwapV1 | 0x04 | Alice | Cancel before execute, or timeout refund |
+| CancelSwapV1 | 0x04 | Alice | Cancels a swap in Created state (before execute) or Funded state (after timeout); marks it Cancelled and spends the nullifier. **Implementation gap:** it takes no child call and performs no transfer/refund, so the documented refund of Alice's commitments is not implemented |
 
 ## Capability Resolution
 
@@ -161,7 +161,7 @@ Proves Alice's locked value commitment is valid:
 ### execute_swap.zk
 
 Proves Bob legitimately completes the swap:
-- **Public inputs**: `swap_id, bob_commitment, spent_nullifier`
+- **Public inputs**: `swap_id, bob_commitment, spent_nullifier, tx_binding, tx_nonce`
 - **Private inputs**: `bob_secret, bob_pub_x, bob_pub_y, alice_recipient_x, alice_recipient_y, bob_recipient_x, bob_recipient_y`
 - **Verification**:
   1. `bob_pub = bob_secret * G`
@@ -313,10 +313,7 @@ Alice locks first, then Bob executes:
 - Timeout protects Alice if Bob never responds
 
 ### Timeout Integrity
-`less_than_strict(timeout, current_block)` in the Cancel circuit ensures:
-- Alice cannot cancel before the timeout (in Funded state)
-- Bob has guaranteed time window to execute
-- Block proposers cannot manipulate `current_block`
+The Cancel circuit does not enforce the timeout; `timeout` and `current_block` are free public inputs. The host enforces the timelock in `swap_cancel_process_instruction_v1` by comparing the stored `swap.timeout` with `get_verifying_block_height()` in Funded state.
 
 ### Value Privacy
 Pedersen commitment `C = value * G + blind * H` ensures:

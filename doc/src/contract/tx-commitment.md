@@ -42,10 +42,10 @@ transaction A cannot be used in transaction B — the binding wouldn't match.
 ### The Commitment
 
 ```
-tx_commitment = blake3(encode(call_1) || encode(call_2) || ... || encode(call_n))
+tx_commitment = BLAKE2b-512(person="DarkWow_TxCommit", encode(call_1) || encode(call_2) || ... || encode(call_n)) reduced to a pallas::Base, stored as its 32-byte canonical representation
 ```
 
-The `tx_commitment` is a Blake3 hash of all `ContractCall` data in the
+The `tx_commitment` is a BLAKE2b-512 hash (personalized `DarkWow_TxCommit`) of all `ContractCall` data in the
 transaction — contract IDs, function codes, and parameters. Proofs and
 signatures are **excluded** from the hash to avoid a circular dependency:
 proofs are created *after* the commitment is known, and the commitment
@@ -89,7 +89,7 @@ Where:
 
 ### Circuit Pattern
 
-Every ZK circuit (166 across the contracts) implements:
+Every ZK circuit (165 across the contracts) implements:
 
 ```zk
 Base tx_commitment;     // private — prover supplies the real commitment
@@ -199,7 +199,7 @@ Each contract's ZK circuits and client builders are updated:
 
 ### Circuit Layer
 
-Every `.zk` circuit file (166 across the contracts) includes the
+Every `.zk` circuit file (165 across the contracts) includes the
 `tx_commitment`/`tx_nonce`/`tx_binding` witness declarations and the
 `poseidon_hash` derivation constraint. What the circuit enforces *on its own*
 is that `tx_binding` is *a* hash of *some* `tx_commitment` the prover supplied

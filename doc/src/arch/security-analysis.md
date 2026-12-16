@@ -21,7 +21,7 @@
 
 #### Issue 1: Value Commitment Uses Poseidon Hash Instead of Pedersen (MAJOR) — FIXED
 
-**Location**: subscribe_v1.zk
+**Location**: subscribe.zk
 
 **Problem (Original)**: The deposit commitment used `poseidon_hash(deposit, value_blind, asset_id)` instead of proper Pedersen commitment.
 
@@ -83,27 +83,12 @@ constrains it. Whether that constitutes cancellation resistance is a question ab
 comparison against the stored record, which is where the answer lives — not in the circuit, and not
 in the code this section quoted.
 
-**IMPORTANT LIMITATION: This makes capabilities SINGLE-USE**
+**Capability use.** `verify_access_v1` recomputes the capability from the stored subscription record
+and refuses unless the record is `Active` and `current_block < lock_until_block`. There is no
+`subscription_spent_nullifier` marking on access: capabilities remain reusable, and there is no
+single-use nullifier to link uses. Cancellation and expiry are enforced by the record-state check.
 
-After each successful verify, the contract MUST mark `subscription_spent_nullifier` as spent in the nullifiers tree. This prevents replay, but:
-
-**Privacy Leak**:
-- The `spent_nullifier` is revealed on each access
-- All uses of the same subscription can be linked together
-- Reveals usage patterns and frequency
-
-**The PROPER Fix Would Require**:
-1. A different architecture that doesn't mark nullifier as spent on each use
-2. Or a state Merkle tree with non-membership proofs for cancellation
-3. Or separating "cancellation nullifier" from "usage tracking"
-
-**What This Fix Achieves**:
-- ✅ Cancelled/expired subscriptions CANNOT access (nullifier check fails)
-- ✅ Proper Merkle proof verification of subscription state
-- ❌ Capabilities become effectively single-use
-- ❌ Usage patterns are linkable via spent_nullifier
-
-**Status**: PROVISIONALLY FIXED - enables cancellation enforcement but with privacy tradeoff. The proper fix requires a different architecture.
+**Status**: FIXED at the host check; no tier or permission check exists in the circuit.
 
 ---
 
@@ -393,31 +378,26 @@ path — see [`circuit-versioning.md`](circuit-versioning.md) §7.
 | tender | select_winner.zk | ✅ Fixed |
 | tender | reveal_bid.zk | ✅ Fixed |
 
-**Previously Fixed Circuits** (prior audit sessions) — same correction:
+**Previously Fixed Circuits** (prior audit sessions) — filenames as they exist:
 - dex/`execute_swap.zk`, dex/`cancel_swap.zk`
 - escrow/`claim.zk`, escrow/`refund.zk`
 - auction/`claim_winnings.zk`, auction/`close_auction.zk`, auction/`refund_bid.zk`, auction/`settle_auction.zk`
-- attestation/consume_claim.zk, attestation/create_attestation_v1.zk
+- attestation/`consume_claim.zk`, attestation/`create_attestation.zk`
 
 **Additional Fixes** (promissory_note and dex signature_public):
 | Contract | Circuit | Status |
 |----------|---------|--------|
-| native_token | fee_v1.zk | ✅ Fixed |
-| promissory_note | burn_v1.zk | ✅ Fixed |
-| dex | create_swap_v1.zk | ✅ Fixed |
-| dex | accept_swap_v1.zk | ✅ Fixed |
+| native_token | fee.zk | ✅ Fixed |
+| promissory_note | revoke.zk | ✅ Fixed |
+| dex | create_swap.zk | ✅ Fixed |
+| dex | accept_swap.zk | ✅ Fixed |
 
-**DAO Circuits Fixed** (all 8 now fixed with constrain_equal_base):
-| Contract | Circuit | Unconstrained Pubkeys |
-|----------|---------|----------------------|
-| dao_escrow | mint.zk | notes_public, proposer_public, proposals_public, votes_public, exec_public, early_exec_public | ✅ Fixed |
-| dao_escrow | auth-money-transfer.zk | ephem_public | ✅ Fixed |
-| dao_escrow | propose-main.zk | dao_proposer_public | ✅ Fixed |
-| dao_escrow | vote-main.zk | ephem_public | ✅ Fixed |
-| dao_escrow | early-exec.zk | dao_exec_public, dao_early_exec_public, signature_public | ✅ Fixed |
-| dao_escrow | vote-input.zk | signature_public | ✅ Fixed |
-| dao_escrow | propose-input.zk | signature_public | ✅ Fixed |
-| dao_escrow | auth-money-transfer-enc-coin.zk | ephem_public | ✅ Fixed |
+**DAO Circuits** — the current proof set is `init.zk`, `pay_premium.zk`, `propose_claim.zk`,
+`set_governance_config.zk` and `vote_claim.zk`; every current circuit passes the pubkey-binding
+gate, with its adjudicated exceptions recorded in `script/circuit_pubkey_binding_exceptions.txt`.
+The old eight-file list (`mint.zk`, `auth-money-transfer.zk`, `propose-main.zk`, `vote-main.zk`,
+`early-exec.zk`, `vote-input.zk`, `propose-input.zk`, `auth-money-transfer-enc-coin.zk`) named
+files that do not exist.
 
 **Prevention: Git Pre-commit Hook** detects the vulnerable pattern and rejects commits. A `derive_pubkey` builtin for zkas is proposed to enforce soundness by construction.
 
@@ -463,8 +443,8 @@ For the full formal verification (gate constraints, delta-invert analysis, Lean4
 | # | Contract | Issue | Severity | Status |
 |---|----------|-------|----------|--------|
 | 1 | Subscription | Poseidon hash instead of Pedersen for value commitment | MAJOR | ✅ FIXED |
-| 2 | Subscription | Permission bitmask checking absent | MAJOR | ✅ FIXED (Tiered approach - tiered access with less_than_strict, privacy limitation) |
-| 3 | Subscription | No cancellation nullifier verification | MODERATE | ⚠️ PROVISIONAL FIX (single-use, privacy leak) |
+| 2 | Subscription | Permission bitmask checking absent | MAJOR | ❌ NOT FIXED — `verify_access_v1` has no tier or bitmask check; it checks only the capability hash and host record liveness |
+| 3 | Subscription | No cancellation nullifier verification | MODERATE | ✅ FIXED via the stored-record state check; no cancellation nullifier is used and capabilities are reusable |
 | 4 | Subscription | Bulla used as blind factor | MODERATE | ✅ FIXED (MPC commit-reveal for bulla) |
 | 5 | Escrow | No state verification on claim | MAJOR | ⚠️ Entrypoint written, state check in contract |
 | 6 | Escrow | Seller public key in plaintext | MODERATE | ✅ FIXED (H(seller_pub) in commitment, circuit verifies hash) |
@@ -474,7 +454,7 @@ For the full formal verification (gate constraints, delta-invert analysis, Lean4
 | 10 | DEX | Public keys hardcoded to zero | CRITICAL | ⚠️ CORRECTED — proposer derived; only the acceptor key is zeroed by design (Issue 16) |
 | 11 | DEX | lock_proof never verified | CRITICAL | — path removed; `lock_proof` no longer exists (Issue 17) |
 | 12 | DEX | ZK proof verification stubbed | CRITICAL | ✅ NOT REPRODUCED — all eight circuits registered with proofs (Issue 18) |
-| 13 | Multiple | Missing public key constraint binding | MAJOR | ✅ FULLY FIXED (25+ circuits fixed, pre-commit hook added, zkas builtin proposed) |
+| 13 | Multiple | Missing public key constraint binding | MAJOR | ✅ FIXED for the current circuits; the pubkey-binding gate passes with its adjudicated exceptions (see correction) |
 
 **Correction (2026-09-24) to row 13 only, itself corrected 2026-10-12 (`F-174`).** "FULLY FIXED" is a
 status the register does not support, and the two documents should agree. The binding rule is gated
@@ -498,7 +478,9 @@ The register, not this paragraph, is where the open count lives.
 
 Most issues are resolved. See the summary table above for per-issue status.
 
-**Cannot fix without additional primitives**: Issue 2 (proper bitmask) requires `base_div` (now implemented).
+**Outstanding**: Issue 2 (permission bitmask/tier) is not implemented. `verify_access_v1` checks
+only the capability hash and the host's liveness check; `base_div` is available but no permission
+check uses it.
 
 **Outstanding for DrainProtection**: ZK circuit for vote authorization, vote weight calculation, integration tests.
 

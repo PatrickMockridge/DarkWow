@@ -380,11 +380,11 @@ same induction is written in `SupplyChain.lean` as `total_supply_theorem`.
 
 **What that proof does and does not establish.** It establishes that the running total equals
 the sum of the emission schedule — a structural induction that holds for *any* schedule. It does
-**not** establish that the schedule is capped: `total_reward_bounded`, the assumption that the
-sum never exceeds `MAX_SUPPLY`, has no consumer, so the cap is unproved here and the proof would
-not notice if it were false. The Pedersen homomorphism that would make the commitment chain mean
-what this section reads it as is likewise an *assumption*
-(`Axioms.pedersen_additive_homomorphism`, `HAZOP.High` HIGH-6), consumed by no proof term.
+**not** model a supply cap: `MAX_SUPPLY` and `total_reward_bounded` were deleted from `Axioms.lean`
+(no `MAX_SUPPLY` constant exists in `src/`), so the cap is not a Lean result. The Pedersen
+homomorphism is now a theorem — `Pedersen.pedersen_additive_homomorphism`
+(`proofs/lean/src/DarkFi/Pedersen.lean:148`, budget 2 under `pallasPrime`) — not an assumption,
+though the SupplyChain induction does not use it.
 
 ### Genesis Bootstrap
 

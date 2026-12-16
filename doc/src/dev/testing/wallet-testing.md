@@ -63,7 +63,7 @@ docker exec dwow-wallet-1 /app/darkwow wallet address
 | 1 | Latest code pushed | `git push origin linear-master --dry-run` |
 | 2 | No stale containers | `docker ps --filter name=dwow --format '{{.Names}}'` (should be empty) |
 | 3 | keys.toml mounted | `test -f /run/config/keys.toml` (shared `[node0]`/`[wallet-1]` secret) |
-| 4 | Python model passes | `python3 contrib/model/wallet_model.py` (87/87) |
+| 4 | Python model passes | `python3 contrib/model/wallet_model.py` (97/97) |
 
 ## Pipeline Start
 

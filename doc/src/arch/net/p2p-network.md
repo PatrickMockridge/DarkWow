@@ -7,12 +7,16 @@
 We instantiate a `p2p` network and call `start()`. This will begin
 running a single p2p network until `stop()` is called.
 
-There are 3 session types:
+There are six session types:
 
 * `InboundSession`, concerned with incoming connections
 * `OutboundSession`, concerned with outgoing connections
-* `SeedSession` is a special session type which connects to seed nodes
-  to populate the hosts pool, then finishes once synced.
+* `ManualSession`, for manually configured peers
+* `SeedSyncSession`, which connects to seed nodes to populate the hosts pool and finishes once synced (feature-gated; the wallet build omits it)
+* `RefineSession`, which probes greylist entries and promotes responsive peers (feature-gated; the wallet build omits it)
+* `DirectSession`, for direct peer connections
+
+The wallet's `net-wallet` feature compiles four sessions: inbound, outbound, manual and direct.
 
 Connections are made by either `Acceptor` or `Connector` for incoming
 or outgoing respectively. They have multiple transport types; see
@@ -54,43 +58,36 @@ Then each slot performs this algorithm:
 
 ## Hostlist filtering
 
-Node maintain a hostlist consisting of three parts, a whitelist, a
-greylist and an anchorlist. Each hostlist entry is a tuple of two parts,
-a URL address and a `last_seen` data field, which is a timestamp of the
-last time the peer was interacted with.
+Nodes maintain a hostlist with five `HostColor` lists: **Grey** (recently
+received hosts pending refinement), **White** (hosts that passed refinement,
+shared with peers), **Gold** (hosts we have connected to in the outbound/direct
+session), **Black** (hostile hosts, blocked until the ban expires after
+`BLACKLIST_EXPIRY_SECS` = 3600 s), and **Dark** (hosts with unsupported
+transports, shared with peers but not used locally, cleared daily). Each
+hostlist entry is a tuple of two parts, a URL address and a `last_seen` data
+field, which is a timestamp of the last time the peer was interacted with.
 
 The lists are ordered chronologically according to `last_seen`, with the
-most recently seen peers at the top of the list. The whitelist max size
-is 5000, the greylist 2000 and the darklist 1000 (`src/net/hosts.rs:79-81`). If the
-number of peers in these lists reaches this maximum, then the peers with the oldest `last_seen`
-fields are removed from the list.
+most recently seen peers at the top of the list. Maximum sizes are: White
+5000, Grey 2000, Dark 1000, Black 10000; Gold has no maximum length (it is
+limited by connection slots) (`src/net/hosts.rs:79-86,206-215`). If a list
+reaches its maximum, the peers with the oldest `last_seen` fields are removed.
 
-Each time a node receives info about a set of peers, the info is
-inserted into its greylist. To discover peers, nodes broadcast `GetAddr`
-messages. Upon receiving a `GetAddr` message, peers reply with an `Addr`
-message containing their whitelist. The requester inserts the received
-peer data into its greylist.
+Each time a node receives info about a set of peers, the info is inserted into
+its greylist (Grey). To discover peers, nodes broadcast `GetAddr` messages.
+Upon receiving a `GetAddr` message, peers reply with an `Addr` message
+containing their White list. The requester inserts the received peer data into
+its greylist.
 
-Nodes update their hostlists through a mechanism called
-"greylist housekeeping", which periodically pings randomly selected peers
-from its greylist. If a peer is responsive, then it is promoted to the
-whitelist with an updated `last_seen` field, otherwise it is removed
-from the greylist.
+The refine session periodically probes randomly selected Grey peers. If a peer
+is responsive, it is promoted to White with an updated `last_seen` field;
+otherwise it is removed from Grey. When an outbound or direct connection is
+established, that host is promoted to Gold (`src/net/session/mod.rs:288-303`).
 
-On shutdown, whitelist entries are downgraded to greylist. This forces
-all whitelisted entries through the greylist refinery each time a node
-is started, further ensuring that whitelisted entries are active.
-
-If a connection is established to a host, that host is promoted to 
-anchorlist. If anchorlist or whitelist nodes disconnect or cannot
-be connected to, those hosts are downgraded to greylist.
-
-Nodes can configure how many anchorlist connections or what percentage
-of whitelist connections they would like to make, and this configuration
-influences the connection behavior in `OutboundSession`. If there's
-not enough anchorlist entries, the connection loop will select from
-the whitelist. If there's not enough whitelist entries in the hostlist,
-it will select from the greylist.
+`OutboundSession` selects connections preferring Gold, then White, then Grey
+(subject to configuration such as the known-peer percentage and
+`disable_greys`). If there are not enough Gold entries it draws from White,
+and if not enough White entries it draws from Grey.
 
 This design has been largely informed by the [Monero p2p
 algo](https://eprint.iacr.org/2019/411.pdf)

@@ -116,6 +116,7 @@ pub enum PotState {
 ### Bet
 ```rust
 pub struct Bet {
+    pub version: u8,
     pub bet_id: BetId,
     pub room_id: RoomId,
     pub pot_id: PotId,
@@ -161,9 +162,9 @@ pub enum EntropyMode {
 ## Entropy Modes
 
 ### BlockHash Mode (Default)
-- Uses `combine_block_hashes()` from entropy module
-- Configurable confirmation depth (1, 6, 10 blocks)
-- Fast, no coordination needed
+- `EntropyMode::BlockHash` is accepted in `RoomConfig`, but the contract contains no block-hash
+  entropy derivation: there is no `combine_block_hashes()` or `get_block_hash()` path, and
+  `entrypoint/entropy.rs` handles only `TrustedSetup` contributions.
 
 ### TrustedSetup Mode
 - Room creator defines required contributors
@@ -171,6 +172,15 @@ pub enum EntropyMode {
 - Then reveal actual nonce
 - Combined entropy = `poseidon_hash([n1, n2, ...])`
 - Requires at least 1 honest participant
+
+**Implementation status:** the intent above is commit-then-reveal with combined contributions.
+`contribute_entropy` checks the commitment as
+`poseidon_hash([reveal, caller_x, room_id])` (three inputs, not `H(secret_nonce)`), accepts a
+contribution (commit or reveal) only at or before `room.entropy_deadline`, rejects a second call
+from the same account because `account.entropy_contribution.is_some()`, and combines reveals by
+folding: the first reveal is taken as-is, then each further reveal updates the combined value to
+`poseidon_hash([current, reveal])`. For two nonces this is `poseidon_hash([n1, n2])`; for three it
+is `poseidon_hash([poseidon_hash([n1, n2]), n3])`.
 
 Security: 1 block = 33%, 6 blocks = 0.14%, 10 blocks = 0.005%
 
@@ -196,20 +206,26 @@ User Withdraws (cash out):
   (there is no stored balance to debit)
 
 Owner DAO Settles Pot:
-  SettlePotV1 → pot state closed, winners and payout determined
+  SettlePotV1 → pot.state = Settled; checks caller is derive_public(owner_dao),
+  winners non-empty and sum(payout) <= pot.total; stores no winner list or per-winner payout
 
 User Claims Winnings:
-  ClaimV1 → PN transfer of the settled payout_amount;
-  a nullifier prevents a second claim
+  ClaimV1 → PN transfer of caller-supplied payout_amount (bounded only by pot.total);
+  a claim_id nullifier is recorded, but claim_id includes a caller-chosen nonce and payout_amount
 ```
 
 ## Escrow-DAO Integration
 
-The room owner is an escrow-DAO contract that:
+The room owner is intended to be an escrow-DAO contract that:
 1. Organizes game rules (poker rounds, backgammon turns, etc.)
 2. Determines win conditions
 3. Resolves disputes
 4. Calls `SettlePotV1` to distribute pot
+
+**Current status:** the room owner is identified by
+`RoomConfig.owner_dao = ContractId::derive_public(owner)` at `CreateRoomV1`;
+`SettlePotV1` requires `ContractId::derive_public(params.caller) == room.config.owner_dao`. No
+escrow-DAO contract integration is implemented.
 
 ## Database Trees
 
@@ -238,8 +254,8 @@ All **12** circuits compiled to `.zk.bin`:
 | `close_pot.zk` | Prove the pot closes and the room's current-pot fields clear |
 | `settle_pot.zk` | Prove DAO-authorized pot settlement |
 | `contribute_entropy.zk` | Prove an entropy commitment or reveal (TrustedSetup mode) |
-| `claim.zk` | Prove winner claim with payout verification |
-| `withdraw.zk` | Prove an amount withdrawal from the room |
+| `claim.zk` | Prove claim-id derivation (`pot_id`, `winner_pub_x`, `payout_amount`, nonce) and transaction binding; `payout_amount` is caller-supplied and not verified against a settled winner list |
+| `withdraw.zk` | Prove player identity and nullifier derivation for a withdrawal (amount is not a circuit input) |
 
 **This table listed five and said "All 5 circuits"** until 2026-10-12 (`F-003`); the tree holds
 twelve, and the seven added here — `create_pot`, `raise`, `call`, `fold`, `close_pot`,
@@ -273,8 +289,8 @@ The Game Room does **not** hold a per-player balance. Value stays in promissory-
 commitments; the room tracks `Pot.total` and `Pot.contributions`
 (`player`, `amount`, `bet_type`, `block`). Every value-moving endpoint —
 DepositV1, WithdrawV1, PlaceBetV1, RaiseV1, CallV1 and ClaimV1 — carries one
-`promissory_note::transfer_v1` (0x04) child. Claim pays the settled `payout_amount`
-and a nullifier prevents a second claim.
+`promissory_note::transfer_v1` (0x04) child. Claim pays the caller-supplied `payout_amount`
+and records a `claim_id` nullifier (see Security Considerations for the current gap).
 
 ### Cross-Contract Validation
 
@@ -285,8 +301,8 @@ and ensure the correct deposit, bet, or payout amount is transferred.
 
 1. **Player identification**: All functions take `player: PublicKey` in params (verified by ZK proof/signature at app layer)
 2. **Owner verification**: Uses `ContractId::derive_public(caller) == owner_dao` pattern
-3. **Double-claim prevention**: Nullifiers track claimed pots per player
-4. **Payout validation**: the settled `payout_amount` is ZK-proven for the winner; nullifiers prevent a second claim
+3. **Double-claim prevention**: A pot/winner should be claimable once. **Current status:** `claim_id` includes a caller-chosen nonce and `payout_amount`, and `pot.total` is never reduced, so the nullifier does not prevent multiple claims by the same winner.
+4. **Payout validation**: `ClaimV2` binds `claim_id` to `pot_id`, `winner_pub_x`, `payout_amount` and a caller-chosen nonce; host-side, `payout_amount` is checked only against `pot.total`.
 
 ## See Also
 - [Contract Manifest](../arch/manifest.md) — On-chain ABI for this contract

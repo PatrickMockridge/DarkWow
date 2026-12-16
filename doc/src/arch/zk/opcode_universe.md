@@ -135,7 +135,7 @@ This is sound but ** bloats circuits** — a 2-opcode check becomes 3-4x more ex
 | `BaseLtStrict` | Yes | ✅ | ✅ Verified |
 | `NotBase` | Yes | ✅ | ✅ Verified |
 
-**Comparison Opcode Status**: `LessThanStrict` and `LessThanLoose` are **constrain-only** (no return value). **Corrected 2026-09-24, and the corrections are the same two the sibling documents needed**: "verified sound via Lean 4 exhaustive testing" is not this layer's evidence — the exhaustive loop it means is in `proofs/lean/src/Main.lean`, a file in no `lean_lib` that no gate reads and that does not compile — and the claims are backed by *proofs*: `is_not_equal_fully_pure`, `is_not_equal_pure_when_equal` and `is_not_equal_delta_invert_unique_when_unequal` (`Gadgets.lean:292,227,255`) for the first, and `Gadgets.less_than_or_equal_sound` with `BaseDivGadget.less_than_or_equal_integer_reading` for the second. The "37 production uses across 6 contract families (identity, labor_market, dex, stablecoin, purse, attestation)" is stale in both parts: **20 call sites across 6 proof directories**, and the families are `stablecoin`, `dex`, `purse`, `oracle`, `identity`, `bearer_bond` — `labor_market` and `attestation` have none, and `oracle` and `bearer_bond` were not named. The audit is `check-circuit-instance-derivation.sh`, whose measured output is 0 unchecked comparison operands with 1 declared exception. The delta-invert bug remains when used without range check (see §5.3 matrix). `IsEqualBase` was fixed in 0f69cd89.
+**Comparison Opcode Status**: `LessThanStrict` and `LessThanLoose` are **constrain-only** (no return value). **Corrected 2026-09-24, and the corrections are the same two the sibling documents needed**: "verified sound via Lean 4 exhaustive testing" is not this layer's evidence — the exhaustive loop it means is in `proofs/lean/src/Main.lean`, an `lean_exe` built and run by `scripts/check-lean-suite.sh` (wired at `scripts/run-all-tests.sh:949`), and is not the evidence; the measured output is 0 unchecked comparison operands with 0 declared exceptions — and the claims are backed by *proofs*: `is_not_equal_fully_pure`, `is_not_equal_pure_when_equal` and `is_not_equal_delta_invert_unique_when_unequal` (`Gadgets.lean:292,227,255`) for the first, and `Gadgets.less_than_or_equal_sound` with `BaseDivGadget.less_than_or_equal_integer_reading` for the second. The "37 production uses across 6 contract families (identity, labor_market, dex, stablecoin, purse, attestation)" is stale in both parts: **20 call sites across 6 proof directories**, and the families are `stablecoin`, `dex`, `purse`, `oracle`, `identity`, `bearer_bond` — `labor_market` and `attestation` have none, and `oracle` and `bearer_bond` were not named. The audit is `check-circuit-instance-derivation.sh`, whose measured output is 0 unchecked comparison operands with 0 declared exceptions. The delta-invert bug remains when used without range check (see §5.3 matrix). `IsEqualBase` was fixed in 0f69cd89.
 
 **IsEqualBase bug** (known issue):
 ```zk
@@ -147,7 +147,7 @@ delta_invert = field_inverse(delta)
 ```
 
 **LessThanOrEqual** is proved by `Gadgets.less_than_or_equal_sound`; the exhaustive loops in
-`Main.lean` are not compiled by any `lean_lib` and are not the evidence.
+`Main.lean` are not the evidence (the file is built and run as an `lean_exe` by `scripts/check-lean-suite.sh`).
 ```
 
 ### 2.5 Constraint Operations (Complete)

@@ -15,23 +15,24 @@ References:
 ```
 Miner (xmrig)                           Daemon (dwowd)
      │                                       │
-     │──── mining.login ────────────────────►│  wallet, agent, algo=["rx/0"]
+     │──── login ───────────────────────────►│  login, agent, algo=["rx/0"]
      │                                       │  → generate block template (plaintext)
      │                                       │  → return job + target
-     │◄─── mining.set_target ───────────────│
-     │     { id, job: { blob, job_id,        │
-     │       target, seed_hash, height } }   │
+     │◄─── result { id, job: { blob,         │
+     │       job_id, target, algo, seed_hash,│
+     │       height, reserved_offset },      │
+     │       status: "OK" }                  │
      │                                       │
      │  [miner hashes blob with RandomX]     │
      │  [finds nonce where hash ≤ target]    │
      │                                       │
-     │──── mining.submit ───────────────────►│  id, job_id, nonce, result
+     │──── submit ──────────────────────────►│  id, job_id, nonce, result
      │                                       │  → verify PoW
      │                                       │  → anchor (if Caribina enabled)
      │                                       │  → accept block
      │                                       │  → push new job to all miners
-     │◄─── mining.set_target ───────────────│
-     │     { status: "OK" }                  │
+     │◄─── result { status: "OK" } ──────────│
+     │     (and notification method "job")   │
      │                                       │
 ```
 
@@ -81,7 +82,7 @@ to ensure precise integer formatting that xmrig's rapidjson parser accepts:
         "id": "<client_id>",
         "job": {
             "blob": "<292-byte hex-encoded mining blob>",
-            "job_id": "linear-job-<height>",
+            "job_id": "linear-job-<height>-<generation>",
             "target": "FFFFFFFF<target_hex>",
             "algo": "rx/0",
             "seed_hash": "<hex-encoded RandomX key>",
@@ -98,7 +99,7 @@ to ensure precise integer formatting that xmrig's rapidjson parser accepts:
 |-------|-------------|
 | `id` | Stratum client ID: `"{agent}-{timestamp_nanos}"` |
 | `blob` | Hex-encoded 292-byte mining blob (header with nonce=0) |
-| `job_id` | `"linear-job-{height}"` — must match in submit |
+| `job_id` | `"linear-job-{height}-{generation}"` — submit must carry the active template generation |
 | `target` | Encoded difficulty target (see Target Encoding below) |
 | `algo` | Always `"rx/0"` |
 | `seed_hash` | Hex-encoded 32-byte RandomX key for VM initialization |
@@ -115,7 +116,7 @@ to ensure precise integer formatting that xmrig's rapidjson parser accepts:
     "method": "submit",
     "params": {
         "id": "<client_id>",
-        "job_id": "linear-job-<height>",
+        "job_id": "linear-job-<height>-<generation>",
         "nonce": "<4-byte hex-encoded nonce>",
         "result": "<RandomX hash hex>"
     },
@@ -133,13 +134,16 @@ to ensure precise integer formatting that xmrig's rapidjson parser accepts:
 ```
 
 Status values: `"OK"` (accepted), `"rejected"` (PoW invalid), `"stale"`
-(height mismatch or rate-limited).
+(height mismatch, generation mismatch, or rate-limited).
 
 ### Submit Validation Steps
 
 1. **Serialize** — `linear_submit_lock` prevents concurrent RandomX VM access
 2. **Rate limit** — reject if `now - last_block_time < min_block_interval` (default 10s)
-3. **Height check** — reject if `submitted_height != current_height + 1`
+3. **Height and generation check** — reject as stale if
+   `submitted_height != current_height + 1`, or if the job_id generation does not
+   equal the active template's generation (`submitted_generation !=
+   Some(active_ref.generation)`, `rpc/stratum.rs:497-504`)
 4. **PoW verify** — reconstruct block with found nonce, hash with RandomX,
    check `u32_le(hash[0..4]) <= target`
 5. **Anchor** — if Caribina enabled, anchor to Arweave. `anchor_block` is called **with the submit
@@ -153,7 +157,12 @@ Status values: `"OK"` (accepted), `"rejected"` (PoW invalid), `"stale"`
    `BlockConnectOutcome::CanonicalExtension`, record the block time
    (`last_block_time.set_now()`) and remove the mined transactions from the
    mempool (`mempool.mark_mined`)
-7. **Push** — generate new template, notify all stratum clients via publisher
+7. **Push** — generate new template, notify all stratum clients via publisher.
+   **Current gap:** login builds `linear-job-{height}-{generation}`, but the
+   post-accept push at `bin/dwowd/src/rpc/stratum.rs:789` emits
+   `linear-job-{height}` without the generation suffix; a miner submitting that
+   pushed job_id has no generation and is rejected as stale by the generation check
+   at `stratum.rs:497-504`.
 
 ## 292-Byte Mining Blob Layout
 
@@ -236,8 +245,11 @@ builds a **256 MB cache** in light mode and never the ~2 GB dataset (`OBL-C266`)
   logs it but doesn't enforce a specific format.
 - **Algo**: Must include `"rx/0"` — this is the RandomX algorithm identifier in
   the stratum protocol.
-- **Job ID**: xmrig checks that the job_id in `mining.notify` matches what it's
-  currently mining. If the daemon pushes a new job, xmrig switches to it.
+- **Job ID**: xmrig checks that the job_id in the pushed job matches what it's
+  currently mining. If the daemon pushes a new job, xmrig switches to it. The
+  daemon pushes new work as a plain JSON-RPC notification `{"method":"job","params":{blob,job_id,target,algo,seed_hash,height,reserved_offset}}`
+  (`rpc/stratum.rs`); login/submit use method names `login`/`submit` and
+  responses are plain JSON-RPC results.
 - **Reserved offset**: Hardcoded to 39 in the response. xmrig uses this to know
   where to write the nonce.
 - **Integer formatting**: All integers use raw format (no `.0` suffix) because
@@ -253,5 +265,6 @@ builds a **256 MB cache** in light mode and never the ~2 GB dataset (`OBL-C266`)
 | Invalid algo | `algo` doesn't contain `"rx/0"` | `server_error(MinerRandomXNotSupported)` |
 | Missing declared key | No mining key configured on the node (`from_account` fails) | `server_error(MinerMissingAddress)` |
 | Stale height | `submitted_height != current_height + 1` | `miner_status_response("stale")` |
+| Stale generation | job_id generation absent or != active template generation | `miner_status_response("stale")` |
 | Rate limited | Block too soon after previous | `miner_status_response("stale")` |
 | PoW invalid | `hash_u32 > target` | `miner_status_response("rejected")` |

@@ -209,7 +209,7 @@ $$ \t{MerkleRoot}(𝐩, \mathbf{Π}, ℬ ) = ⊕_{p_{ℓᴹ}}(…, ⊕_{p₂}(π
 
 Let $\t{Sym}$ be an *authenticated one-time symmetric encryption scheme*
 instantiated as AEAD_CHACHA20_POLY1305 from [RFC 7539](https://www.rfc-editor.org/rfc/rfc7539).
-We use a nonce of $ℕ2𝔹¹²(0)$ with a 32-byte key.
+We use a 12-byte nonce derived as the first 12 bytes of `blake3(ephem_public.to_bytes())` (`AeadEncryptedNote::derive_nonce`, `src/sdk/src/crypto/note.rs:90-95`) with a 32-byte key; it is not the all-zero nonce.
 
 Let $K = 𝔹³²$ represent keys, $N = 𝔹^*$ for plaintext data and $C = 𝔹^*$ for ciphertexts.
 
@@ -250,7 +250,8 @@ $\t{KDF}$ takes as input the shared Diffie-Hellman secret $x$ and the
 *ephemeral public key* $\t{EPK}$. It derives keys for use with
 $\t{Sym}.\t{Encrypt}$.
 $$ \t{KDF}: ℙₚ × ℙₚ → 𝔹³² $$
-$$ \t{KDF}(P, \t{EPK}) = \t{BLAKE2b}₃₂(ℙₚ2𝔹³²(P) || ℙₚ2𝔹³²(\t{EPK})) $$
+$$ \t{KDF}(P, \t{EPK}) = \t{BLAKE2b}₃₂(ℙₚ2𝔹³²(P) || ℙₚ2𝔹³²(\t{EPK}), \text{personal}=\text{"DarkFiSaplingKDF"}) $$
+(`KDF_SAPLING_PERSONALIZATION` in `src/sdk/src/crypto/diffie_hellman.rs:30,44-54`).
 
 ## In-band Secret Distribution
 

@@ -53,9 +53,10 @@ architecture described in §§0-9 below. This section documents what works today
   Non-native transfers route through
   `invoke_contract` → manifest → prover — ONE path, zero per-contract code.
 - **P2P feature gate:** net-wallet (dww) and net-node + rpc (dwowd)
-  active; send-side fan-out gossip implemented
-  (`linear_broadcast.rs:206-256`), receive-side relay intentionally flood
-  (`type-system.md` §10.2); standalone compile gate in CI.
+  active; both send-side and receive-side block relay use structured fan-out
+  (`fan_out_block`, `linear_broadcast.rs:334-398`), with `p2p.broadcast()` only
+  as the ≤2-peer fallback (`linear_broadcast.rs:360-365,526-533`);
+  standalone compile gate in CI.
 
 ### What Is Spec-Only [VISION]
 
@@ -327,7 +328,8 @@ methods SHALL be exactly:
 - `get_merkle_proof(cap_id: &str) -> Result<MerkleProofInfo, String>` — inclusion proof siblings + leaf position for a held capability
 - `get_secret() -> Result<String, String>` — the default wallet secret (bs58), resolved at the moment of use (§4)
 - `load_zkas_binary(contract_id: &str, namespace: &str, circuit_name: &str) -> Option<Vec<u8>>` — zkas circuit bytes from the wallet's `zkas_binaries` store (§3, §6.4.1 step 3)
-- `generate_proof(contract_id: &str, witness_map: &CircuitWitnessMap, zkas_bytes: &[u8], seed: [u8; 32], params: &[(String, NoteFieldValue)]) -> Result<(Vec<u8>, Vec<Option<NoteFieldValue>>), String>` — proof construction via the wallet's concrete ProverImpl (§6.4.1); the SDK owns witness binding, the wallet owns the ZK machinery (`src/sdk/src/contract_client.rs:137`; concrete impl `bin/dww/src/lib.rs:921`)
+- `bind_witness_values(contract_id: &str, witness_map: &CircuitWitnessMap, zkas_bytes: &[u8], seed: [u8; 32], params: &[(String, NoteFieldValue)]) -> Result<Vec<Option<NoteFieldValue>>, String>` — bind witness slots and return circuit-computed values without proving (first half of §6.4.1; `src/sdk/src/contract_client.rs:157`)
+- `generate_proof(contract_id: &str, witness_map: &CircuitWitnessMap, zkas_bytes: &[u8], seed: [u8; 32], params: &[(String, NoteFieldValue)], tx_commitment: pallas::Base) -> Result<(Vec<u8>, Vec<Option<NoteFieldValue>>), String>` — proof construction via the wallet's concrete ProverImpl (§6.4.1); the SDK owns witness binding, the wallet owns the ZK machinery (`src/sdk/src/contract_client.rs:137`; concrete impl `bin/dww/src/lib.rs:921`)
 
 *Corrected 2026-10-12 (`F-370`).* This bullet read
 `generate_proof(contract_id, witness_map, zkas_bytes, seed) -> Result<Vec<u8>, String>`.
@@ -378,15 +380,20 @@ rpc_server.rs        — unix-socket JSON-RPC server (wallet daemon IPC)
 wallet_rpc_client.rs — connect-per-call unix-socket JSON-RPC client
 sync_task.rs         — P2P chain sync loop (dwow_chain::sync_connection::SyncPeer)
 integrity.rs         — DB integrity check types
+manifest_verify.rs   — manifest/WASM verification helpers (`verify`,
+                       `extract_embedded_circuits`, `ManifestWasmVerdict`)
 
-*Corrected 2026-10-11 (`F-326`).* This listing had a line reading `manifest_verify.rs —
-manifest-vs-WASM verification`, and **no such module exists** — in this tree or anywhere
-else. Nor is the check it described performed elsewhere: `scan.rs` does not compare a
-manifest to the WASM it names, the manifest-vs-entrypoint agreement that *is* enforced
-runs at build time over the source tree (`scripts/check-manifest-entrypoint-agreement.sh`)
-rather than in the wallet over a deployed binary, and `contract-trust-model.md`'s own
-"Layer 1" is a *trust tier* rather than a verification. The line was a statement of
-intent that read as a statement of fact; `OBL-C237` is where its absence is recorded.
+*Corrected 2026-12-16.* An earlier correction (`F-326`, 2026-10-11) removed a
+`manifest_verify.rs` line claiming no such module exists. That was wrong:
+`bin/dww/src/manifest_verify.rs` exists and is declared at `bin/dww/src/lib.rs:122`.
+`scan.rs` uses `extract_embedded_circuits` to pull circuit binaries from a `DeployV1`
+WASM blob (recording `manifest_wasm: None`), and `contract show` (`dispatch.rs:375`)
+displays the stored `manifest_wasm_verdict` when present. However, the
+manifest-vs-WASM `verify` function has no production caller outside its own tests, and
+because `DeployV1` carries no manifest, scan-time manifest-vs-WASM verification is not
+wired; the manifest-vs-entrypoint agreement that *is* enforced runs at build time over
+the source tree (`scripts/check-manifest-entrypoint-agreement.sh`), and
+`contract-trust-model.md`'s own "Layer 1" is a *trust tier* rather than a verification.
 ffi.rs               — C ABI for language bindings
 ```
 
@@ -630,8 +637,9 @@ wallet scans that transaction and stored in `zkas_binaries` keyed by the
 Delivery). Held capabilities discovered through Path 2
 (§2.2) store their AccountManager key *coordinates* (§0.1), never raw secrets.
 
-The write path adds **provisional** stores (§6.5): a pending-transaction record and a
-per-capability spend-state (`Pending`/`Processing`/`Spent`). These hold no confirmed
+The write path adds a **provisional** per-capability spend-state store (§6.5)
+(`Pending`/`Processing`/`Spent`); the pending-transaction record described in §6.5 is
+not implemented in `wallet.sql`. These hold no confirmed
 authority — they are reconciled into the tables above when a block is scanned.
 
 ## 4. Authority: Name Possession Only
@@ -670,7 +678,11 @@ code changes. The manifest IS the type declaration.
 ### 5.1 Manifest Discovery Pipeline
 
 ```
-Genesis: wallet embeds manifest.toml; host stores the seven deployed genesis ix
+Genesis: wallet embeds and seeds eight genesis manifests at startup
+  (native_token plus seven ecosystem: promissory_note, attestation, box,
+  identity, multisig, oracle, purse); the host carries seven manifests in the
+  genesis DeployV1 transactions, but scan treats DeployV1 `ix` as the
+  `__initialize` payload and never reads a manifest from it
   → wallet seeds manifests at startup
 Post-genesis: manifest is a wallet-side declaration for a known contract
   → wallet.store_manifest() stores type declaration
@@ -680,7 +692,8 @@ Post-genesis: manifest is a wallet-side declaration for a known contract
 ```
 
 `DeployV1` `ix` is the new contract's `__initialize` payload; the wallet does not
-parse a manifest out of it.
+parse a manifest out of it. Post-genesis DeployV1 discovery sets `manifest_json` to
+`None` and stores no manifest from the deployment transaction.
 
 ### 5.2 Trust Model
 
@@ -753,7 +766,7 @@ Selection by asset value alone SHALL NOT satisfy this requirement: a capability 
 eligible only if its constructed type's barbs cover the action's `requires`. This is the
 write-path use of the soundness invariant `walletConstruct_sound` (§7.1) — the read path
 proves the invariant when it *constructs* a held type; the write path enforces it when it
-*exercises* one. A capability whose spend-state is `Pending` or `Processing` SHALL NOT be selected — those are the two states in which its authority is not yet confirmed (§6.5). *Corrected 2026-10-11 (`F-320`): this said "a capability in the `Reserved` state", and `CapStatus` has no such variant, so the SHALL named a state nothing can be in.*
+*exercises* one. A capability whose spend-state is `Pending` or `Processing` SHALL NOT be selected — those are the two states in which its authority is not yet confirmed (§6.5). *Corrected 2026-10-11 (`F-320`): this said "a capability in the `Reserved` state", and `CapStatus` has no such variant, so the SHALL named a state nothing can be in.* **Current code gap (2026-12-16):** this requirement is not fully met. Pending capabilities are stored with `revoked = 0`, and the generic selection paths — `select_transfer_capability` fed by `get_held_capabilities(Some(false))`, and `WalletStateProvider::held_capabilities_by_asset` — do not filter by status. Only the fee/native `get_capabilities_by_asset` adds `status IS NULL OR status = ''`, so a `Pending` capability can still be selected on the generic transfer/invoke path.
 
 ### 6.3 The Construction Pipeline
 
@@ -1091,15 +1104,25 @@ confirmation, reconciles the consumed capabilities to `Spent` and discovers the 
 ones. A terminal `Dropped` SHALL release the transaction's reservations
 (`Reserved → Unspent`).
 
-The stores backing `ProvisionalState` — a pending-transaction record and the capability
-spend-state — extend §3's data stores. They are provisional and hold no confirmed
-authority; authority still flows only through name possession (§4) realized on-chain.
+**Current implementation status (2026-12-16):** this lifecycle is not implemented.
+`bin/dww/wallet.sql` has no pending-transaction table and the code has no
+transaction-status type or store for `Built`/`Broadcast`/`Pending`/`Mined`/
+`Confirmed`/`Dropped`/`Replaced`; only the per-capability `CapStatus` is tracked.
+The transaction-status transitions and drop/reservation release described here are
+an open gap, not current behaviour.
+
+The store backing `ProvisionalState` that is implemented is the provisional capability
+spend-state (`held_capabilities.status`), which extends §3's data stores; the
+pending-transaction record described above is specified but not implemented. These are
+provisional and hold no confirmed authority; authority still flows only through name
+possession (§4) realized on-chain.
 
 ### 6.6 Formal Properties
 
 The write path's construction is subject to the soundness obligations of §7.8:
-`construct_sound` (the built proofs inhabit L_{r,s}), `construct_deterministic` (identical
-inputs, including `Seed`, yield a byte-identical transaction), and `nullifier_completeness`
+`construct_sound` (the built proofs inhabit L_{r,s}), `construct_deterministic` (equal
+selection and `Seed` yield the same Lean `Transaction` value — determinism, not
+byte-identity; the model has no encoder), and `nullifier_completeness`
 (every consumed capability's nullifier is published). **§7.8 states a fourth, and this list named
 three until 2026-09-24**: `scoped_derivation` — a key derived for one contract instance is not
 usable in another (`KeyScope.lean`, and `type-system.md` §7.3's third compiler-enforced invariant).
@@ -1112,7 +1135,7 @@ admission and block acceptance.
 
 The wallet's type construction is formalized and verified in the Lean4
 calculus of constructions at `proofs/lean/src/DarkFi/Capability/Wallet.lean`.
-All theorems are proved with zero `sorry`. That is not the same as being proved from nothing: 8 assumptions are declared in `proofs/lean/src/DarkFi/Axioms.lean`, and each theorem's `@[axiom_budget]` records how many of them its proof depends on. (It was 6 until 2026-09-24, when the receive path's decrypt soundness stopped being assumed by its own definition — see §2.1.)
+All theorems are proved with zero `sorry`. That is not the same as being proved from nothing: 6 assumptions are declared in `proofs/lean/src/DarkFi/Axioms.lean` (`HashOps.poseidon_hash_output`, `HashOps.poseidon_collision_resistance`, `pallasPrime`, `coinbase_blind`, `aead_open`, `aead_key_committing`), and each theorem's `@[axiom_budget]` records how many of them its proof depends on.
 
 ### 7.1 Soundness Theorem
 
@@ -1255,12 +1278,11 @@ one had already been discharged elsewhere and the other two did not belong — `
   carries inhabit the predicate language L_{r,s} of the action's capability type; equivalently, the
   composed barbs of the selected capabilities cover the action's `requiredBarbs` (§6.2). What is
   mechanized is the half a `CapabilityType` carries — barb coverage — and the theorem is derived
-  **from** `walletConstruct_sound` rather than restating its own branch; the ZK premise is the
-  boundary `Axioms.lean` names, and `WritePath.lean`'s module note says so.
-- **`construct_deterministic`** — **DISCHARGED**: `WritePath.lean`, `construct_deterministic`. Given
-  identical `(SelectedCapabilities, Action, Params, Secrets, Seed)`, `f` returns a byte-identical
-  transaction (§6.1); §0.1.5's seed rule is the same obligation in the form the *code* can be checked
-  against. It is stated over two calls that share the selection and the `Seed` and differ in
+  **from** `walletConstruct_sound` rather than restating its own branch; the ZK premise is
+  `CircuitDerivable.noFreeInstances` in `Capability/Inversion.lean` (supplied for twelve pairs
+  by `CircuitIndex.lean`), not a declaration in `Axioms.lean`; `WritePath.lean`'s module note says
+  the ZK premise is outside it.
+- **`construct_deterministic`** — **DISCHARGED**: `WritePath.lean`, `construct_deterministic`. Given equal `SelectedCapabilities` and `Seed`, `f` returns the same Lean `Transaction` value (determinism, not byte-identity: `WritePath.Transaction` has no encoder, as `proofs/lean/README.md`'s honest-scope section records; §0.1.5's seed rule is the same obligation in the form the *code* can be checked against). It is stated over two calls that share the selection and the `Seed` and differ in
   everything else, which is the content §7.4's trivial form lacks, and it is paired with two
   witnesses that keep it from being vacuous: `params_are_not_read` (nothing but the selection and the
   seed reaches the transaction, so §6.1's "the capability is NEVER in the params" is checkable) and

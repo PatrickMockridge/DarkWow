@@ -31,7 +31,7 @@ Returns the current canonical block height.
 
 ```json
 {"jsonrpc":"2.0","method":"blockchain.get_height","params":[],"id":1}
-→ {"result":{"height":42},"id":1}
+→ {"result":{"height":"42"},"id":1}
 ```
 
 ### `blockchain.get_block_linear`
@@ -72,7 +72,7 @@ Returns the Pedersen cumulative supply commitment chain state. See
 
 ```json
 {"jsonrpc":"2.0","method":"blockchain.get_cumulative_supply","params":[],"id":1}
-→ {"result":{"height":42,"total_supply":...,"cumulative_value_commit":"...","cumulative_blind":"..."},"id":1}
+→ {"result":{"height":"42","total_supply":...,"cumulative_value_commit":"...","cumulative_blind":"..."},"id":1}
 ```
 
 ### `blockchain.get_target`
@@ -81,7 +81,7 @@ Returns the current PoW target.
 
 ```json
 {"jsonrpc":"2.0","method":"blockchain.get_target","params":[],"id":1}
-→ {"result":{"target":65535},"id":1}
+→ {"result":{"target":"65535"},"id":1}
 ```
 
 ## Denomination
@@ -94,7 +94,9 @@ All on-chain values are in **base units** (the smallest divisible unit).
 ```
 
 The `total_reward` and `total_supply` fields in RPC responses are `u64` values
-in base units. To convert to DRKW for display, divide by 100,000,000. The
+in base units (though `total_supply` is serialized as a JSON string when it
+exceeds 2^53, and `height` fields are strings). To convert to DRKW for display,
+divide by 100,000,000. The
 emission schedule constants (`INITIAL_REWARD = 1_383_764_049`) are also in
 base units (~13.84 DRKW per block).
 
@@ -135,7 +137,7 @@ The `UncleProof` structure (see [uncle-merkle consensus](../arch/consensus/uncle
 allows stateless verification:
 
 ```
-verify_uncle_proof(proof, uncle_merkle_root, target) → bool
+verify_uncle_proof(header, proof, uncle_merkle_root, target) → bool
 ```
 
 This verifies:
@@ -151,11 +153,14 @@ Any node can verify total supply against the emission schedule. The
 supply state stored by the node (committed by coinbase WASM execution).
 
 The explorer's `supply` command verifies that the RPC's reported `total_supply`
-matches the emission schedule. The endpoint returns the stored chain state
-rather than a recomputation: the coinbase blind is poseidon-derived from the
-miner's private per-block key, so it is not re-derivable from public data,
-and the `S_H = S_{H-1} + C_H` identity is enforced by the entrypoint and
-block acceptor.
+matches the emission schedule. The endpoint returns the stored entry only after
+cross-checking it at read time against `expected_cumulative_supply(height)`; a
+mismatch fails closed with an `InternalError` rather than returning a stored
+value. The coinbase blind is poseidon-derived from the miner's private per-block
+key, so it is not re-derivable from public data, and the `S_H = S_{H-1} + C_H`
+identity is enforced by the entrypoint and block acceptor. The response's
+`height` field is a JSON string; `total_supply` is a JSON number, or a string
+when its value exceeds 2^53.
 
 ```python
 from explorer import expected_cumulative_supply

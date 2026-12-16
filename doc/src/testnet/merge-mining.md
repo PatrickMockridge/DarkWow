@@ -17,8 +17,7 @@ xmrig → p2pool (sidecar per node) → mm_rpc → dwowd → DarkWow block
 
 Each merge-mining node runs its own p2pool and xmrig as sidecars — no standalone
 p2pool container. Every node generates its own Monero testnet wallet at startup via
-`monero-wallet-cli`. The Python model at `contrib/model/merge_mining_model.py`
-confirms the architecture and achieves ALL VERIFIED consensus across 3 nodes.
+`monero-wallet-cli`. The Python model `contrib/model/merge_mining_model.py` is a 7-check unit model of the Monero proof primitives (merge-mining tag, merkle proof, DLEq presence check, uncle extension, deterministic hash); it does not simulate three nodes or confirm the container architecture.
 
 **Last pipeline result:** 35 PASS, 0 FAIL (June 2026). Merge-mined block accepted.
 `mm_submit_solution` received (1 submission). Aux merkle proof verified.
@@ -146,19 +145,24 @@ monerod_url = "http://127.0.0.1:18081/json_rpc"
 CLI equivalents:
 
 ```bash
-dwowd --network darkwow-testnet --finality-enable-monero \
+NODE_NAME=node0 dwowd --network darkwow-testnet --finality-enable-monero \
+    --keys keys.toml \
     --monerod-rpc-url http://127.0.0.1:18081/json_rpc
 ```
 
-Without `monerod_url`, the daemon falls back to lightweight plausibility checks
-(accepts any anchor height up to 5M). With `monerod_url` set, the daemon
-queries monerod via JSON-RPC to verify the anchor hash matches the actual
-Monero block and that `monero_min_confirmations` have elapsed.
+With an `mm_rpc` section configured, a `monerod_url` is required
+(`--monerod-rpc-url`); `dwowd` refuses to start without it (OBL-C80). Block
+admission refuses merge-mined blocks when `monerod_url` is absent unless the
+explicit opt-out `accept_unverified_merge_blocks = true` (default false) is
+set. `verify_monero_powdata(None)` returns `Ok` having checked nothing, and
+`verify_monero_anchor`'s plausibility path has no production caller. With
+`monerod_url` set, the daemon queries monerod via JSON-RPC to verify the
+anchor hash matches the actual Monero block and that `monero_min_confirmations`
+have elapsed.
 
 The full economic model is documented in [Merge Mining — Mining Competition Model](../arch/merge-mining.md#mining-competition-model).
-A Python simulation matching the Rust consensus 1:1 is available at
-`contrib/model/merge_mining_model.py` — run it to explore the full merge
-mining flow (monerod → p2pool → xmrig → mm_rpc → dwowd → DarkWow block).
+A Python model of the Monero merge-mining verification primitives (not the container/network flow) is available at
+`contrib/model/merge_mining_model.py` — run it to exercise the tag, merkle, DLEq, uncle-extension and deterministic-hash checks.
 
 > **Conda Users**: If using conda environments, run `conda deactivate` before running DarkWow binaries. Conda's Python and library paths may conflict with DarkWow's native dependencies. Consider using a venv as described in [Using dnet](../learn/dchat/network-tools/using-dnet.md).
 
@@ -346,20 +350,21 @@ on DarkWow, we'll need a DarkWow wallet address so make sure you have
 default address:
 
 ```shell
-dww> wallet address
+WALLET_NAME=node0 KEYS_FILE=keys.toml dwow_wallet -n darkwow-testnet wallet address
 
 {YOUR_DARKWOW_WALLET_ADDRESS}
 ```
 
-We will also need `dwowd` running with mm_rpc enabled. The default
-testnet configuration already includes mm_rpc on port 31348:
+`mm_rpc` is off by default (the shipped darkwow-testnet config comments out its
+section). Enable it with the `http+tcp://` scheme for p2pool's HTTP JSON-RPC and
+set `monerod_url` (or pass `--monerod-rpc-url`):
 
 ```toml
 [network_config."darkwow-testnet".mm_rpc]
-rpc_listen = "tcp://127.0.0.1:31348"
+rpc_listen = "http+tcp://127.0.0.1:31348"
 ```
 
-If using docker compose, mm_rpc port 31348 is already exposed.
+With the docker compose setup, setting `MERGE_MINING=true` makes the entrypoint enable `mm_rpc` on `${MM_RPC_PORT}` (31348 on node0) using `http+tcp://`; `monerod_url` is still required.
 
 Then start `dwowd` as usual:
 
@@ -382,14 +387,11 @@ Happy mining!
 
 ## Merge-mining for a DAO
 
-To retrieve a DAO merge mining configuration, execute:
-
-```shell
-dww> dao mining-config {YOUR_DAO}
-
-DarkWow DAO mining configuration address:
-{YOUR_DAO_WALLET_ADDRESS_MINING_CONFIGURATION}
-```
+The wallet CLI has no `dao` subcommand (`dao mining-config` and `dao balance`
+do not exist). DAO operations use the generic
+`dwow_wallet contract invoke <dao_contract_id> <function> --params '{...}'`
+path (with `WALLET_NAME` and `--keys`/`KEYS_FILE`). Retrieve the DAO mining
+configuration address through the DAO contract, then pass it to `p2pool`.
 
 Stop `p2pool` if it's running, and re-run it with the merge-mining
 parameters appended:
@@ -398,16 +400,9 @@ parameters appended:
 $ ./p2pool --host 127.0.0.1 --rpc-port 28081 --zmq-port 28083 --wallet {YOUR_DAO_MONERO_WALLET_ADDRESS_HERE} --stratum 127.0.0.1:3333 --data-dir ./p2pool-data --no-igd --merge-mine 127.0.0.1:31348 {YOUR_DAO_WALLET_ADDRESS_MINING_CONFIGURATION}
 ```
 
-After your miners have successfully mined confirmed blocks, you will
-see the DAO `DRKW` balance increasing:
-
-```shell
-dww> dao balance {YOUR_DAO}
-
- Token ID                                     | Aliases | Balance
-----------------------------------------------+---------+---------
- 241vANigf1Cy3ytjM1KHXiVECxgxdK4yApddL8KcLssb | DRKW     | 80
-```
+After your miners have successfully mined confirmed blocks, inspect the
+wallet's balance with `WALLET_NAME=<section> KEYS_FILE=keys.toml dwow_wallet wallet balance`
+(or `wallet capabilities` for individual capability records).
 
 ## Offline merge-mining
 
@@ -511,47 +506,42 @@ rpc_listen = "http+tcp://127.0.0.1:31348"
 - With `--fixed-difficulty 20000` and 1 thread, shares can take several minutes
 - Increase mining threads (`-t 4`) for faster results in testing
 
-## Localnet merge mining testing
+## Devnet merge mining testing
 
-DarkWow's localnet configuration includes `mm_rpc` settings enabled by default,
-allowing you to test merge mining without external Monero infrastructure.
-The configuration files are located in `contrib/localnet/`:
+`contrib/localnet/` does not exist, and `dwowd` accepts only `darkwow-devnet`
+and `darkwow-testnet` (it rejects `--network localnet`). The shipped
+`darkwow-devnet` `mm_rpc` section is commented out.
 
-- `dwowd-single-node/dwowd.toml` - Single node setup
-- `dwowd-small/dwowd0.toml` - Small multi-node setup
-- `dwowd-five-nodes/dwowd0.toml` - Five node setup
+To test merge mining locally on `darkwow-devnet`:
 
-To test merge mining locally:
-
-1. Ensure `mm_rpc` is enabled in your `dwowd.toml`:
+1. Enable `mm_rpc` and set `monerod_url` (or pass `--monerod-rpc-url`) in your config:
 
 ```toml
-[network_config."localnet".mm_rpc]
-rpc_listen = "http+tcp://127.0.0.1:48348"
+[network_config."darkwow-devnet".mm_rpc]
+rpc_listen = "http+tcp://127.0.0.1:28348"
 ```
 
-2. Start `dwowd` with localnet configuration:
+2. Start `dwowd` with the devnet configuration:
 
 ```shell
-$ ./dwowd --network localnet --config contrib/localnet/dwowd-single-node/dwowd.toml
+$ NODE_NAME=node0 ./dwowd --network darkwow-devnet --keys keys.toml --config dwowd_config.toml
 ```
 
-3. Verify `mm_rpc` is listening:
+3. Verify `mm_rpc` is listening with an HTTP POST:
 
 ```shell
-$ curl -X jsonrpc -H "Content-Type: application/json" \
-    -d '{"jsonrpc":"2.0","method":"merge_mining_get_chain_id","id":1}' \
-    http://127.0.0.1:48348
+$ curl -s -X POST http://127.0.0.1:28348 -H "Content-Type: application/json" \
+    -d '{"jsonrpc":"2.0","method":"merge_mining_get_chain_id","params":[],"id":1}'
 ```
 
-4. To integrate with p2pool for full localnet testing, configure p2pool's
+4. To integrate with p2pool for full devnet testing, configure p2pool's
    merge-mining to point to this address:
 
 ```shell
 $ ./p2pool --host 127.0.0.1 --rpc-port 28081 --zmq-port 28083 \
     --wallet {YOUR_MONERO_WALLET_ADDRESS_HERE} --stratum 127.0.0.1:3333 \
     --data-dir ./p2pool-data --no-igd \
-    --merge-mine 127.0.0.1:48348 {YOUR_DARKWOW_WALLET_ADDRESS}
+    --merge-mine 127.0.0.1:28348 {YOUR_DARKWOW_WALLET_ADDRESS}
 ```
 
 For full integration testing of the merge mining RPC implementation, use the

@@ -12,13 +12,15 @@ DarkWow defines three network configurations. Two share the same code path
 | Magic bytes | `[241, 227, 197, 179]` |
 | Port range | 28xxx (`rpc_listen = "tcp://127.0.0.1:28345"`) |
 | Sync | `skip_sync = true`, `localnet = true` |
-| Difficulty | Fixed: `pow_fixed_difficulty = 1` |
+| Difficulty | PoW keys under `[network_config."darkwow-devnet".net.pow]`; defaults `target_block_time = 120`, `initial_target = 0x0FFFFFFF`, `min_target = 1`, `max_target = u32::MAX`; with `mining_easy = true` and unset fields, `target_block_time = 10` and initial/min/max = `u32::MAX`. `pow_fixed_difficulty` is ignored |
 | P2P | inherits the default `outbound_connections = 8` (the section does not override it) |
 | Purpose | Single-node local dev, contract testing, merge mining tests |
 
 ```bash
-cargo run -p dwowd -- --network darkwow-devnet
+NODE_NAME=node0 cargo run -p dwowd -- --network darkwow-devnet --keys keys.toml
 ```
+
+`keys.toml` declares the node's section (e.g. `[node0]` with `wallet_secret`).
 
 ## darkwow-testnet
 
@@ -34,7 +36,7 @@ cargo run -p dwowd -- --network darkwow-devnet
 | Purpose | Public coordination, pre-mainnet testing |
 
 ```bash
-cargo run -p dwowd -- --network darkwow-testnet
+NODE_NAME=node0 cargo run -p dwowd -- --network darkwow-testnet --keys keys.toml
 ```
 
 Requires lilith seed nodes for peer discovery and a persistent `p2p_hostlist.tsv`.
@@ -54,7 +56,8 @@ Requires lilith seed nodes for peer discovery and a persistent `p2p_hostlist.tsv
 ## Why Two Networks?
 
 - **darkwow-devnet:** Fast local iteration. No sync delay, no P2P peers needed,
-  fixed difficulty for deterministic testing. Ideal for contract development,
+  PoW parameters from `[network_config."darkwow-devnet".net.pow]` (defaults above;
+  `mining_easy = true` gives the easy target). Ideal for contract development,
   merge mining tests, and CI pipelines.
 
 - **darkwow-testnet:** Public coordination. Real P2P networking, variable
@@ -83,6 +86,6 @@ database = "~/.local/share/dwow/dwowd/darkwow-testnet"
 Select the network at runtime with `--network`:
 
 ```bash
-dwowd --network darkwow-devnet    # local dev
-dwowd --network darkwow-testnet   # public testnet
+NODE_NAME=node0 dwowd --network darkwow-devnet --keys keys.toml    # local dev
+NODE_NAME=node0 dwowd --network darkwow-testnet --keys keys.toml   # public testnet
 ```

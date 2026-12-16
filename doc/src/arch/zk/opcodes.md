@@ -10,18 +10,21 @@
 > **Correction (2026-09-24) to the contract count.** The parenthetical that stood here read
 > "(across 26 contracts + core proofs)", and it was left dangling when the line above was rewritten.
 > The tree holds **34 contract directories**, **31 of them carrying a `proof/` directory**, and
-> **165 `.zk` circuits** under `src/contract/*/proof/`. Those have been **manually audited** for the Orchard-class
-> instance-derivation pattern. The audit is documented at
-> `proofs/lean/src/DarkFi/Circuits/`, which is **comment-only**: it contains no Lean
-> declarations, and the names it refers to are comments of the form
-> `-- NOT DECLARED IN LEAN`. The Lean layer states the obligation that would be needed to
-> mechanize the audit as `Axioms.NoFreeInstances` — uninterpreted, and unconsumed by any theorem.
+> **165 `.zk` circuits** under `src/contract/*/proof/`. The Orchard-class
+> instance-derivation check still has a source-level gate, `script/circuit_instance_derivation.py`,
+> but `proofs/lean/src/DarkFi/Circuits/` is no longer comment-only — `InstanceDerivation.lean`
+> models the statement property (`NoFreeInstance`/`DisclosureRule`, `soundness`, falsifiability),
+> `Token.lean`/`Bridge.lean` declare witness/public-input structures, and generated
+> `Transcribed.lean`/`CircuitIndex.lean` supply kernel-checked verdicts and `CircuitDerivable`
+> inhabitants for the twelve pairs (the old `Axioms.NoFreeInstances` obligation was deleted).
+> `Exchange.lean` and `All.lean` remain comment-only; the Halo2 constraint-system half is still
+> not modelled.
 >
 > **This page previously read "are now formally verified in Lean 4".** That was not true. The
 > verification table below now says what each layer actually establishes.
 
-> **Run verification**: `cd proofs/lean && lake build DarkFi` — note the target; a bare
-> `lake build` compiles nothing and exits 0. The assumption boundary is checked separately by
+> **Run verification** (from the repository root): `scripts/lean-build.sh build DarkFi Transcribed CircuitIndex`.
+> A bare `lake build` compiles nothing; direct `lake` is not permitted. The assumption boundary is checked separately by
 > `python3 script/check_lean_axioms.py`.
 
 ## Verification Architecture
@@ -31,7 +34,7 @@ The formal verification is organized in three layers:
 | Layer | Scope | Files | Status |
 |-------|-------|-------|--------|
 | **Layer 1** | **32** zkVM opcodes (**31** excluding the internal `Noop`) × **10** gadget files | `ECOps.lean`, `HashOps.lean`, `Arithmetic.lean`, `BaseDiv.lean`, `Comparison.lean`, `Gadgets.lean` | **MIXED — per opcode; no blanket verdict.** Three of the four names this row used to list as assumptions are **theorems** now (`fixed_base_mul_uses_constant`, `variable_base_mul_is_prover_chosen`, `base_div_mul_cancel`); the fourth, `poseidon_collision_resistance`, is still an assumption. See the per-opcode table below |
-| **Layer 2** | the contract circuits — **165** under `src/contract/*/proof/`, derived by `scripts/check-doc-canonical-counts.sh`; the instance-derivation gate walks **177**, adding `proofs/core/` 10 and `bin/darkirc/proof/` 2 | `Circuits/Token.lean`, `Circuits/Bridge.lean`, `Circuits/Exchange.lean`, `Circuits/All.lean` | **GATE, not Lean.** Those four files contain no declarations at all. The rule is `script/circuit_instance_derivation.py`, and it **passes**: 177 circuits, 900 `constrain_instance`, **0 unclassified**. The one Lean declaration that ever claimed otherwise (`burn_v1_no_free_instances`, statement `x = x ∧ y ∧ True`) is deleted |
+| **Layer 2** | the contract circuits — **165** under `src/contract/*/proof/`, derived by `scripts/check-doc-canonical-counts.sh`; the instance-derivation gate walks **177**, adding `proofs/core/` 10 and `bin/darkirc/proof/` 2 | `Circuits/InstanceDerivation.lean`, `Circuits/Token.lean`, `Circuits/Bridge.lean`, `Circuits/Exchange.lean`, `Circuits/All.lean` | **MIXED — gate over sources plus statement model.** `script/circuit_instance_derivation.py` is a gate over the `.zk` sources, and it **passes**: 177 circuits, 900 `constrain_instance`, **0 unclassified**. `InstanceDerivation.lean` models the statement property; `Token.lean`/`Bridge.lean` declare witness/input structures; generated `Transcribed.lean`/`CircuitIndex.lean` carry kernel-checked verdicts and twelve `CircuitDerivable` inhabitants; `Exchange.lean`/`All.lean` remain comment-only. The Halo2 constraint system is not modelled. The one Lean declaration that ever claimed otherwise (`burn_v1_no_free_instances`, statement `x = x ∧ y ∧ True`) is deleted |
 | **Layer 3** | Cross-cutting theorems | `CrossCutting.lean`, `Pedersen.lean` | **MIXED — enumerated per claim below.** Value conservation is proved; the Pedersen additive homomorphism is **PROVED** in `Pedersen.lean`; the four named properties beneath it are **NOT MODELLED** |
 
 ## Layer 1: Complete Opcode Reference
@@ -77,7 +80,7 @@ The formal verification is organized in three layers:
 | `less_than_loose` | 0x52 | No | LOOSE (remaining bits not enforced) |
 | `bool_check` | 0x53 | No | SOUND ✓ (polynomial product) |
 | `is_equal_base` | 0x54 | Yes | ✅ SOUND (purity constraint fixed in 0f69cd89) |
-| `less_than_or_equal` | 0x55 | Yes | ✅ SOUND — proved (`Gadgets.less_than_or_equal_sound`); audit: 0 unchecked operands, 1 declared exception |
+| `less_than_or_equal` | 0x55 | Yes | ✅ SOUND — proved (`Gadgets.less_than_or_equal_sound`); audit: 0 unchecked operands, 0 declared exceptions (the retired lead.zk entry is comment-only) |
 | `not_base` | 0x56 | Yes | ✅ SOUND — proved (`Comparison.not_base_correct`), added 2026-09-24; rests on `boolcheck_sound` |
 | `base_lt_strict` | 0x57 | Yes | ✅ SOUND — proved (`Comparison.base_lt_strict_sound`), added 2026-09-24 |
 | `cond_select` | 0x60 | Yes | ✅ SOUND (boolean guard + selection) |
@@ -86,10 +89,9 @@ The formal verification is organized in three layers:
 
 **The evidence column was corrected on 2026-09-24, and for one opcode the verdict was ahead of the
 proof.** Two rows cited "exhaustive 1000×1000", which is the `lt_strict_offset`/`lt_strict_satisfied`
-loop in `proofs/lean/src/Main.lean:91-110`. That file is in **no `lean_lib`** — `lakefile.lean`
-declares `DarkFi` and `Transcribed` and nothing else — so `lake build DarkFi` never compiles it and
-no gate reads its output; it also does not compile at all (21 errors, `Comparison.lean`'s own note,
-measured 2026-09-24). And for
+loop in `proofs/lean/src/Main.lean:91-110`. `Main.lean` is now a `lean_exe` built and run by
+`scripts/check-lean-suite.sh` (repaired and gated on 2026-09-24), but its loop is a counterexample
+scan, not a proof; the proof rests on the theorem named below. And for
 `base_lt_strict` (0x57) there was **no theorem at all**: the Lean section described the gate's shape,
 then claimed "VERIFIED SOUND by `less_than_strict_sound`", a theorem about the *other* strict
 opcode's constraint (`a_offset = a + 2^m - b`, the `s_lt` selector at
@@ -234,8 +236,8 @@ Each zkVM opcode is modeled as a Lean structure with constraint predicates and s
 theorems. **Corrected 2026-09-24**: this said "Exhaustive search verifies correctness for bounded
 input ranges; constraint analysis detects unconstrained witnesses", and the first half is the
 evidence the sibling documents carried and were corrected for on the same day — the exhaustive loops
-live in `proofs/lean/src/Main.lean`, a file in **no `lean_lib`** that no gate reads and that does not
-compile. What verifies correctness here is the theorems the tables above name; the searches are
+live in `proofs/lean/src/Main.lean`, which is now gated as `lean_exe Main` but is a cross-check, not
+a proof. What verifies correctness here is the theorems the tables above name; the searches are
 historical, and the snippet below illustrates the older method rather than the current one.
 Constraint analysis detecting unconstrained witnesses is still how the Orchard-class rule works, and
 it is a gate rather than a proof (`script/circuit_instance_derivation.py`).
@@ -255,7 +257,7 @@ def lte_satisfied (a b out : Int) : Bool :=
 
 ### Layer 2: Orchard-Class Instance-Derivation Audit
 
-Each of those circuits is **checked by a gate** for the **Orchard-class detection rule** — checked, not modelled, and that distinction is the one `Circuits/*.lean` above records: those files contain no declarations, so the rule is a Python classifier over the `.zk` sources (`script/circuit_instance_derivation.py`) rather than a theorem:
+Each of those circuits is **checked by a gate** for the **Orchard-class detection rule** — checked, not modelled, and that distinction is the one `Circuits/*.lean` above records: the per-circuit verdicts are kernel-checked over transcriptions (`CircuitIndex.lean`/`Transcribed.lean`), not a Halo2 model, and the structural rule itself is a Python classifier over the `.zk` sources (`script/circuit_instance_derivation.py`) rather than a theorem:
 every `constrain_instance(X)` must have a corresponding in-circuit derivation `X = f(witnesses)`.
 A `constrain_instance` without a derivation constraint is an Orchard-class vulnerability —
 this is exactly what the Zcash Orchard bug exploited for ~4 years.
@@ -287,7 +289,7 @@ proofs/lean/
 ├── lakefile.lean               # Build configuration
 ├── README.md                   # Verification results and run instructions
 └── src/
-    ├── Main.lean               # Does NOT compile (21 errors, 2026-09-24); no gate runs it
+    ├── Main.lean               # `lean_exe Main` (lakefile.lean:49), built and run by scripts/check-lean-suite.sh
     └── DarkFi/
         ├── Field.lean          # Pallas field arithmetic, div_mul_cancel theorem
         ├── Gadgets.lean        # Comparison gadget soundness/purity theorems
@@ -339,11 +341,11 @@ When `a > b` and prover claims `out = 1`:
 - `a_offset = 1 * (b - a) = b - a < 0`
 - Same wraparound occurs → **caught**
 
-**The theorem is `Comparison.less_than_or_equal_sound`** (`proofs/lean/src/DarkFi/Comparison.lean`).
+**The theorem is `Gadgets.less_than_or_equal_sound`** (`proofs/lean/src/DarkFi/Gadgets.lean:119`).
 The block below used to be headed "Lean 4 Verification (`proofs/lean/src/Main.lean`)" — an
-exhaustive search, not a proof, and not runnable: `src/Main.lean` does not compile (21 errors,
-measured 2026-09-24, on its version at HEAD as well — see its header), and no gate invokes it.
-The sketch is kept as the shape of the search that motivated the theorem.
+exhaustive search, not a proof; the current `Main` executable is gated by
+`scripts/check-lean-suite.sh`, but the sketch is kept as the shape of the search that motivated the
+theorem.
 ```lean
 -- Exhaustive search for counterexamples:
 -- Tests all combinations of (a, b, out) for a,b in [0, 999]
@@ -358,8 +360,8 @@ def search_lte_bugs := IO Unit := do
   -- Result: bugs = 0
 ```
 
-**This loop is not the evidence.** It lives in `Main.lean`, which no `lean_lib` includes and
-which does not compile at all; the proof is `Gadgets.less_than_or_equal_sound`
+**This loop is not the evidence.** It is a counterexample scan in the gated `Main` executable;
+the proof is `Gadgets.less_than_or_equal_sound`
 (`proofs/lean/src/DarkFi/Gadgets.lean:119`).
 
 ---
@@ -408,7 +410,7 @@ def is_equal_fixed_pure_when_equal (a delta_invert : Int) :
 
 **Impact of original bug**: Did **not** enable false proofs (out=1 is correct when a==b). Severity: LOW. The bug was a purity/engineering concern, not a soundness vulnerability.
 
-**See also**: `IsNotEqual` (0x62) below — same 4-constraint pattern, independently verified by Lean4 exhaustive search (0 bugs found).
+**See also**: `IsNotEqual` (0x62) below — same 4-constraint pattern, proved by `Gadgets.is_not_equal_fully_pure` (with `is_not_equal_pure_when_equal` and `is_not_equal_delta_invert_unique_when_unequal`).
 
 ---
 
@@ -436,12 +438,11 @@ def is_equal_fixed_pure_when_equal (a delta_invert : Int) :
 | `a == b` | 0 | **1** (forced) | `(1-0)*(1-1) = 0` ✓ |
 | `a != b` | 1 | `1/(a-b)` | `(1-1)*(x-1) = 0` ✓ |
 
-**The theorem is `Comparison.is_not_equal_fully_pure`** (`proofs/lean/src/DarkFi/Comparison.lean`),
+**The theorem is `Gadgets.is_not_equal_fully_pure`** (`proofs/lean/src/DarkFi/Gadgets.lean:292`),
 with `is_not_equal_pure_when_equal` and `is_not_equal_delta_invert_unique_when_unequal` beside it.
 The output block below was headed "Lean 4 Verification (`proofs/lean/src/Main.lean`)" and is
-quoted output that the file as it stands cannot produce — it does not compile (21 errors, measured
-2026-09-24, on its version at HEAD as well; see its header) and no gate runs it. It is kept as the
-record of what the search printed when it last worked, and it is not evidence now.
+quoted output from the historical search. The search is not evidence and the proof is
+`Gadgets.is_not_equal_fully_pure`.
 
 ```
 PURITY CHECK: When a==b, is delta_inv FORCED to 1?
@@ -635,7 +636,8 @@ commitment = ec_add(tmp1, tmp2);
 curl -L https://github.com/leanprover/elan/releases/download/v4.2.1/elan-x86_64-unknown-linux-gnu.tar.gz | tar xz
 ./elan-init -y --default-toolchain 4.12.0
 source ~/.elan/env
-cd proofs/lean && lake build DarkFi
+# from the repository root
+scripts/lean-build.sh build DarkFi Transcribed CircuitIndex
 ```
 
 ### Lean 4 Project Structure
@@ -644,8 +646,7 @@ proofs/lean/
 ├── lean-toolchain          # Lean 4.12.0
 ├── lakefile.lean           # Build configuration
 └── src/
-    ├── Main.lean          # Does NOT compile (21 errors, 2026-09-24) — IO simulation only,
-    │                        not in the library, and invoked by no gate
+    ├── Main.lean          # `lean_exe Main`, built and run by scripts/check-lean-suite.sh — IO simulation only
     └── DarkFi/
         ├── Field.lean     # Field arithmetic formalization
         │                    - PALLAS_PRIME definition
@@ -668,18 +669,18 @@ proofs/lean/
 3. **Model** constraints in Lean as executable functions
 4. **Test** exhaustively with small values to find counterexamples
 5. **Prove** key theorems formally (e.g., Fermat's little theorem)
-6. **Verify** using `lean --run src/Main.lean`
+6. **Verify** using `scripts/check-lean-suite.sh` (which builds and runs `Main` through `scripts/lean-build.sh`)
 
 ### What Was Verified
 
 | Opcode | Verification Method | Result |
 |--------|-------------------|--------|
-| LessThanOrEqual | Exhaustive search (1000×1000×2 cases) | 0 bugs |
-| IsEqualBase | Constraint analysis + purity fix (0f69cd89) | Fixed: delta_inv fully constrained. 4-constraint gate, Lean4 verified. |
-| IsNotEqual | Exhaustive search + purity theorem | 0 bugs, fully pure |
-| NotBase | Constraint analysis | Sound: input range-checked |
-| BaseLtStrict | Exhaustive search (1000×1000×2 cases) | 0 bugs |
-| BaseDiv | Mathematical theorem proving | div_mul_cancel proved |
+| LessThanOrEqual | Theorem `Gadgets.less_than_or_equal_sound` | Proved |
+| IsEqualBase | Purity fix (0f69cd89) + `Comparison.is_equal_fixed_pure_when_equal` | Fixed |
+| IsNotEqual | Theorems `Gadgets.is_not_equal_fully_pure` and companions | Proved fully pure |
+| NotBase | Theorem `Comparison.not_base_correct` | Proved |
+| BaseLtStrict | Theorem `Comparison.base_lt_strict_sound` | Proved |
+| BaseDiv | `BaseDivGadget.{sqMulGo_eq,sqMul_eq,sqMul_is_inverse,sqMul_zero}` and `Arithmetic.base_div_mul_cancel` (under `pallasPrime`) | Proved |
 
 ### Limitations
 
@@ -687,7 +688,7 @@ proofs/lean/
 
 2. **IsEqualBase**: The original 3-constraint bug was found through constraint analysis. Fixed in 0f69cd89 by adding purity constraint `out * (delta_invert - 1) = 0`. The 4-constraint gate is now fully constrained — verified by Lean4 formal proof (`is_equal_fixed_pure_when_equal`).
 
-3. **LessThanOrEqual**: **PROVED** — `Comparison.less_than_or_equal_sound` (2026-09-24). The sentence that stood here said "currently verified empirically, and a formal proof … would provide stronger guarantees"; no exhaustive search is evidence, and the file those searches lived in does not compile. What remains open is not this gadget but the step from a circuit's `range_check` call to the theorem's hypothesis — register row **`OBL-Z12`, `PARTLY`**.
+3. **LessThanOrEqual**: **PROVED** — `Gadgets.less_than_or_equal_sound` (2026-09-24). The sentence that stood here said "currently verified empirically, and a formal proof … would provide stronger guarantees"; no exhaustive search is evidence. What remains open is not this gadget but the step from a circuit's `range_check` call to the theorem's hypothesis — register row **`OBL-Z12` is `OPEN`**; the manifest does not yet cover every quotient circuit.
 
 ---
 
